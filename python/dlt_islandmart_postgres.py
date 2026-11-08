@@ -41,6 +41,11 @@ if __name__ == "__main__":
            "--refresh", action="store_true",
            help="Drop the raw tables and bookmarks, then reload everything from Postgres",
        )
+       parser.add_argument(
+           "--destination", choices=["duckdb", "lake"], default="duckdb",
+           help="duckdb = local warehouse file, lake = Parquet files in Azure storage (Azurite or ADLS Gen2)",
+       )
+
        args = parser.parse_args()
 
        Path("logs").mkdir(exist_ok=True)
@@ -51,16 +56,29 @@ if __name__ == "__main__":
        )
        logger = logging.getLogger("islandmart_postgres")
 
-       Path(DUCKDB_PATH).parent.mkdir(parents=True, exist_ok=True)
+       if args.destination == "lake":
+           destination = dlt.destinations.filesystem()
+           pipeline_name = "islandmart_postgres_lake"
+           file_format = "parquet"
+       else:
+           Path(DUCKDB_PATH).parent.mkdir(parents=True, exist_ok=True)
+           destination = dlt.destinations.duckdb(DUCKDB_PATH)
+           pipeline_name = "islandmart_postgres"
+           file_format = None
+
        pipeline = dlt.pipeline(
-           pipeline_name="islandmart_postgres",
-           destination=dlt.destinations.duckdb(DUCKDB_PATH),
+           pipeline_name=pipeline_name,
+           destination=destination,
            dataset_name="raw_islandmart",
        )
 
-       logger.info("Starting load (refresh=%s)", args.refresh)
+       logger.info("Starting load to %s (refresh=%s)", args.destination, args.refresh)
        try:
-           load_info = pipeline.run(islandmart_source(), refresh="drop_sources" if args.refresh else None)
+           load_info = pipeline.run(
+               islandmart_source(),
+               loader_file_format=file_format,
+               refresh="drop_sources" if args.refresh else None,
+           )
        except Exception:
            logger.exception("Load failed")
            raise

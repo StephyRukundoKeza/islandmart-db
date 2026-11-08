@@ -10,3 +10,8 @@ warehouse/
 airflow/logs/
 airflow/config/airflow.cfg
 .tmp_dagster_home_*/
+data/export/
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars

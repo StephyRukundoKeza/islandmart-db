@@ -318,3 +318,37 @@ How to run:
 1. `docker compose up -d` (IslandMart Postgres)
 2. `cd airflow`, `docker compose build` (first time only), `docker compose up -d`, then trigger `islandmart_elt_daily` at http://localhost:8080
 3. `uv run streamlit run python/dashboard.py`, then open http://localhost:8501
+
+## Cloud storage (Azure) and Data Factory
+
+The same pipeline can now load into a data lake instead of the local DuckDB file. Nothing in the source code changes. Only the destination does.
+
+```bash
+uv run python python/dlt_islandmart_postgres.py                     # Postgres -> local DuckDB (default)
+uv run python python/dlt_islandmart_postgres.py --destination lake  # Postgres -> Parquet in Azure storage
+uv run python python/query_lake.py                                  # DuckDB reads the Parquet straight from storage
+```
+
+Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the cloud it is **ADLS Gen2**, created with Terraform in `terraform/azure` (resource group, storage account with bronze/silver/gold containers, lifecycle rule, and an Azure Data Factory with permission to the storage through its managed identity, no keys).
+
+### Local to cloud mapping
+
+| Part | Local | Cloud (Azure) |
+|---|---|---|
+| Object storage | Azurite (Docker, port 10000) | ADLS Gen2 storage account |
+| Containers | bronze / silver / gold | bronze / silver / gold |
+| Load raw data to the lake | dlt filesystem destination (`az://bronze/islandmart`) | same code, same URL |
+| Query the lake | DuckDB `azure` extension | same code, same query |
+| Credentials | Azurite's public dev connection string in `.env` | account name + key set in the terminal session only |
+| Infrastructure | `docker compose` / Terraform Docker provider | Terraform `azurerm` provider |
+| Copy between layers | — | Azure Data Factory pipeline (`adf/pl_copy_bronze_to_silver.json`) |
+
+![IslandMart raw tables in ADLS Gen2](docs/images/adls_bronze_islandmart.png)
+
+### Azure Data Factory practice pipeline
+
+`pl_copy_bronze_to_silver` copies the IslandMart Parquet files from `bronze/islandmart` to `silver/islandmart` with a Copy data activity (binary copy, so files are moved byte for byte). It is a practice pipeline to learn Data Factory: it copies, it does not transform.
+
+![Data Factory pipeline](docs/images/adf_pipeline.png)
+![Data Factory run succeeded](docs/images/adf_run_succeeded.png)
+
