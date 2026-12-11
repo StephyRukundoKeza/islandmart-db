@@ -352,3 +352,13 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 ![Data Factory pipeline](docs/images/adf_pipeline.png)
 ![Data Factory run succeeded](docs/images/adf_run_succeeded.png)
 
+
+## Zero-ETL: live inventory with DuckDB federation
+
+`python/zero_etl_inventory.py` attaches the live IslandMart Postgres to DuckDB (read-only) and joins it with the lake's `fct_orders.parquet` in one query, with no copy pipeline. It answers: "For our best-selling products, how much stock do we have right now?"
+
+- **Proof it's live:** I changed Chilli Paste Jar's stock in Postgres from 0 to 500 and re-ran the query; it showed 500 immediately, with no dlt, dbt or Airflow run. The lake's units sold did not change, because the lake is a copy.
+- **Finding 1:** Chilli Paste Jar is a top seller (12,085 units) with 0 in stock, a question that needs current data.
+- **Finding 2:** `product_id` 41 belongs to two products (Carrots and Potatoes), so the join fans out and both show the same 23,380 units. Federation reads the raw source, so it skips my dbt cleaning; a uniqueness test on `product_id` would catch it.
+
+**Trade-offs:** federation is always current and needs no pipeline, but every query adds load to the app database, keeps no history, and depends on the database being up. CDC (for example Debezium into Kafka) reads the database's change log instead, so the app is read once per change and a copy stays a few seconds behind.
