@@ -362,3 +362,22 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 - **Finding 2:** `product_id` 41 belongs to two products (Carrots and Potatoes), so the join fans out and both show the same 23,380 units. Federation reads the raw source, so it skips my dbt cleaning; a uniqueness test on `product_id` would catch it.
 
 **Trade-offs:** federation is always current and needs no pipeline, but every query adds load to the app database, keeps no history, and depends on the database being up. CDC (for example Debezium into Kafka) reads the database's change log instead, so the app is read once per change and a copy stays a few seconds behind.
+
+
+## Data quality: Soda checks and alerts in Airflow
+
+`soda/checks/islandmart.yml` checks the live IslandMart Postgres (the source) before anything is loaded. `python/run_soda.py` runs the checks, writes warnings to `logs/airflow_alerts.log`, and exits with an error if any check fails. In Airflow, `soda_source_checks` is the first task of `islandmart_elt_daily`.
+
+| Dimension | Check | On failure |
+|---|---|---|
+| Volume | `row_count > 0` on products and sales | fail |
+| Uniqueness | `duplicate_count(product_id) = 0` on products | **fail: stop the pipeline** |
+| Completeness | `missing_count(name) = 0`, `missing_count(product_id) = 0` | fail |
+| Completeness | `missing_count(category)` | warn above 0, fail above 5 |
+| Validity | price not below 0; quantity at least 1 | fail |
+| Consistency | every sale's `product_id` exists in products | fail |
+| Freshness | newest `sale_date` within 2 days | **warn: alert and continue** |
+
+**Why these severities:** a duplicate key breaks every join downstream (product 41 is both Carrots and Potatoes), so the pipeline stops until the source is fixed. Old data is still correct, just not recent, so freshness only warns. The Soda task has `retries=0`, because retrying does not fix bad data; retries are for temporary errors like timeouts.
+
+**Result:** the first run failed `soda_source_checks` with 1 failure (the duplicate) and 1 warning (newest sale 40 days old). The load and dbt tasks did not run, and both alerts were written to `logs/airflow_alerts.log`.

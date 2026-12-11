@@ -40,6 +40,13 @@ def alert_on_failure(context):
     tags=["islandmart", "dlt", "dbt"],
 )
 def islandmart_elt_daily():
+    soda_checks = BashOperator(
+        task_id="soda_source_checks",
+        bash_command=f"cd {PROJECT_DIR} && python python/run_soda.py",
+        env=PG_ENV,
+        append_env=True,
+        retries=0,
+    )
     load_api = BashOperator(
         task_id="load_dummyjson_api",
         bash_command=f"cd {PROJECT_DIR} && python python/dlt_dummyjson.py",
@@ -65,7 +72,6 @@ def islandmart_elt_daily():
         bash_command=f"cd {DBT_DIR} && dbt test",
     )
 
-    load_api >> load_postgres >> dbt_build >> dbt_test
-
+    soda_checks >> load_api >> load_postgres >> dbt_build >> dbt_test
 
 islandmart_elt_daily()

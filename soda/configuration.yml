@@ -1,0 +1,8 @@
+data_source islandmart:
+  type: postgres
+  host: ${DB_HOST}
+  port: ${DB_PORT}
+  username: ${POSTGRES_USER}
+  password: ${POSTGRES_PASSWORD}
+  database: ${POSTGRES_DB}
+  schema: public

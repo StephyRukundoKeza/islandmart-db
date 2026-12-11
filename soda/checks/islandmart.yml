@@ -1,0 +1,18 @@
+checks for products:
+  - row_count > 0
+  - duplicate_count(product_id) = 0          # uniqueness: today's bug, product_id 41
+  - missing_count(name) = 0                # completeness: every product has a name
+  - invalid_count(price_mur) = 0:
+      valid min: 0             # validity: no negative prices
+  - missing_count(category):
+      warn: when > 0
+      fail: when > 5
+
+checks for sales:
+  - row_count > 0
+  - missing_count(product_id) = 0
+  - invalid_count(quantity) = 0:
+      valid min: 1           # validity: you can't sell fewer than 1 item
+  - values in (product_id) must exist in products (product_id)   # consistency: no sales of unknown products
+  - freshness(sale_date):
+      warn: when > 2d
