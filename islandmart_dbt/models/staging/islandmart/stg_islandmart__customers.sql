@@ -4,7 +4,7 @@ with source as (
 
 select
     customer_id,
-    md5(lower(trim(email)))  as email_hash,
+    {{ hash_pii('email') }}  as email_hash,
     town,
     district,
     loyalty_tier,

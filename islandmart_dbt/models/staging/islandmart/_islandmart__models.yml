@@ -38,7 +38,7 @@ models:
           - unique
           - not_null
       - name: email_hash
-        description: MD5 hash of the lower-cased email, so customers can be matched without storing the email.
+        description: SHA-256 hash of the lower-cased email with a secret salt (PII_SALT), so customers can be matched without storing or guessing the email.
         data_tests:
           - not_null
       - name: loyalty_tier

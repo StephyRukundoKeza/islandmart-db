@@ -1,5 +1,5 @@
 select
-    store_id        as store_key,
+    store_id as store_key,
     store_id,
     store_name,
     town,
