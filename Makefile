@@ -1,5 +1,5 @@
     # IslandMart pipeline shortcuts. Run from the project root, e.g. `make all`.
-.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all
+.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup
 
 help:
 	@echo "make up             start the IslandMart Postgres database"
@@ -12,6 +12,7 @@ help:
 	@echo "make airflow-up     start Airflow (http://localhost:8080)"
 	@echo "make airflow-down   stop Airflow"
 	@echo "make all            start Postgres, load, then build with dbt"
+	@echo "make setup          install dependencies and the pre-commit checks (run once)"
 
 up:
 	docker compose up -d
@@ -45,3 +46,7 @@ airflow-down:
 	cd airflow && docker compose down
 
 all: up load dbt
+
+setup:
+	uv sync
+	uv run pre-commit install

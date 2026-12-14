@@ -25,10 +25,18 @@ flowchart LR
     airflow -. runs .-> stg
 ```
 
+## Prerequisites
+
+Install these before starting:
+- [uv](https://docs.astral.sh/uv/) (Python and the project's packages)
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Postgres, pgAdmin and Airflow)
+- `make` (on Windows: `winget install GnuWin32.Make`, or run the commands under each target in the Makefile by hand)
+- Git
+
 ## Quick start
 
-1. Copy `.env.example` to `.env` and fill in the values
-2. `uv sync`
+1. Copy `.env.example` to `.env` and fill in the values, including your own secret `PII_SALT` (never share or commit it)
+2. `make setup` (installs the packages and the pre-commit checks, which run on every commit)
 3. `make up`, then run `sql/00_setup_sales.sql` and `sql/01_setup_customers.sql` in Postgres
 4. `make all` (load with dlt, build and test with dbt)
 5. `make dashboard`, then open http://localhost:8501
@@ -381,3 +389,21 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 **Why these severities:** a duplicate key breaks every join downstream (product 41 is both Carrots and Potatoes), so the pipeline stops until the source is fixed. Old data is still correct, just not recent, so freshness only warns. The Soda task has `retries=0`, because retrying does not fix bad data; retries are for temporary errors like timeouts.
 
 **Result:** the first run failed `soda_source_checks` with 1 failure (the duplicate) and 1 warning (newest sale 40 days old). The load and dbt tasks did not run, and both alerts were written to `logs/airflow_alerts.log`.
+
+
+## Privacy: PII masking and access control
+
+**Masking in dbt.** `stg_islandmart__customers` drops first name, last name and phone (not needed for analytics) and replaces the email with `email_hash`, built by the `hash_pii` macro: `sha256(salt + lower(trim(email)))`.
+
+- **Why a salt:** a plain MD5 or SHA-256 of an email can be reversed by hashing a leaked list of emails and comparing (a dictionary attack). The secret salt (`PII_SALT`, kept in `.env`, never in the code) makes those guesses useless, while the same customer still always gets the same hash, so counts and joins still work.
+- **The salt must not change:** a new salt gives every customer a new hash, so customers would look like new people and their history would split.
+- **History had to be fixed too:** the customer snapshot only adds rows when `updated_at` changes, so it still held the old MD5 hashes and passed them to `dim_customer`. I rebuilt the snapshot so every stored hash is the new one. In a real system, the history would be re-hashed from the raw data instead, so it is not lost.
+
+**Access control.** Because this pipeline is ELT, the raw tables in the warehouse still hold real emails, names and phones. DuckDB is a single file with no user accounts, so access is controlled by file:
+
+| File | Contents | Who uses it |
+|---|---|---|
+| `warehouse/islandmart.duckdb` | everything, including the raw tables with PII | the pipeline only (dlt, dbt, Airflow) |
+| `warehouse/islandmart_analytics.duckdb` | only the approved marts, with hashed emails | analysts and dashboards |
+
+`python/publish_analytics.py` copies only an approved list of tables (deny by default), checks that no column is named `email`, `phone`, `first_name` or `last_name`, and only then replaces the analysts' file. Reading `raw_islandmart.customers` from the analysts' file fails because the table does not exist there. In Postgres, Snowflake or BigQuery, the same rule would be enforced with roles and `GRANT SELECT` on the marts only.

@@ -7,6 +7,8 @@ stg as (
     select count(*) as n from {{ ref('stg_islandmart__sales') }}
 )
 
-select raw.n as raw_rows, stg.n as staging_rows
+select
+    raw.n as raw_rows,
+    stg.n as staging_rows
 from raw, stg
 where raw.n <> stg.n

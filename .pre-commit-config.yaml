@@ -1,0 +1,28 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: detect-private-key
+      - id: check-added-large-files
+      - id: check-merge-conflict
+
+  - repo: local
+    hooks:
+      - id: block-secrets-and-data
+        name: Block secrets and data files
+        entry: "Never commit secrets or data. Unstage with: git restore --staged <file>"
+        language: fail
+        files: '(^|/)\.env$|\.duckdb$|\.tfstate|(^|/)terraform\.tfvars$|(^|/)airflow\.cfg$|(^|/)warehouse/|(^|/)logs/'
+
+      - id: sqlfluff-lint
+        name: sqlfluff lint (dbt SQL)
+        entry: uv run sqlfluff lint
+        language: system
+        files: ^islandmart_dbt/(models|tests|macros)/.*\.sql$
+
+      - id: pytest
+        name: pytest
+        entry: uv run pytest -q tests
+        language: system
+        pass_filenames: false
+        files: ^(python|tests)/
