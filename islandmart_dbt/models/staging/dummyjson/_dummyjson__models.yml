@@ -11,6 +11,9 @@ models:
       - name: title
         data_tests:
           - not_null
+      - name: description
+        data_tests:
+          - not_null
       - name: availability_status
         data_tests:
           - accepted_values:
