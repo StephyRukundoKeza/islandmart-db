@@ -407,3 +407,26 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 | `warehouse/islandmart_analytics.duckdb` | only the approved marts, with hashed emails | analysts and dashboards |
 
 `python/publish_analytics.py` copies only an approved list of tables (deny by default), checks that no column is named `email`, `phone`, `first_name` or `last_name`, and only then replaces the analysts' file. Reading `raw_islandmart.customers` from the analysts' file fails because the table does not exist there. In Postgres, Snowflake or BigQuery, the same rule would be enforced with roles and `GRANT SELECT` on the marts only.
+
+## AI-ready data: semantic search with pgvector
+
+Keyword search (`LIKE '%eyelash%'`) only finds products that contain the same words. Semantic search finds products with the same meaning: "something to make my eyelashes longer" returns the Essence Mascara, even though they share almost no words.
+
+How it works:
+1. `stg_dummyjson__products` keeps the product description (trimmed, with a `not_null` test), so only clean text is embedded.
+2. `python/embed_products.py` turns each product's title and description into 384 numbers (an embedding) with a free local model (`all-MiniLM-L6-v2`, sentence-transformers), and stores them in Postgres with the pgvector extension (`product_embeddings` table).
+   - Incremental: the watermark is the newest `updated_at` already embedded with this model, so later runs only embed new or changed products. It uses `>=`, so a product updated at exactly the watermark time is never skipped.
+   - Idempotent: an upsert on `product_id` means re-runs update rows instead of duplicating them (first run: 194 products, second run: 1).
+   - If the model changes, there is no watermark for the new model yet, so every product is re-embedded.
+3. `python/search_products.py` embeds the question with the same model and returns the 5 closest products, using pgvector's cosine distance (`<=>`).
+
+Examples:
+- "I want to smell nice": 5 perfumes, with no title containing "smell"
+- "something to keep my phone charged on a trip": iPhone charger, MagSafe battery pack, wireless charger
+- A limit: "Juice" also came up for the phone question, because "juice" is slang for battery power. Real systems combine meaning with filters or keywords (hybrid search).
+
+Run it:
+- `uv run --group ai python python/embed_products.py`
+- `uv run --group ai python python/search_products.py "your question"`
+
+The model and PyTorch are in a separate `ai` dependency group, so CI stays fast; the tests use a fake embedder and a tiny DuckDB file instead of the real model.

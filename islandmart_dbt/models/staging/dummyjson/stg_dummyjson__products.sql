@@ -6,6 +6,7 @@ renamed as (
     select
         id                                           as product_id,
         trim(title)                                  as title,
+        trim(description)                            as description,
         category,
         coalesce(nullif(trim(brand), ''), 'Unknown') as brand,
         cast(price as decimal(10, 2))                as price,
