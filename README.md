@@ -37,7 +37,7 @@ Install these before starting:
 
 1. Copy `.env.example` to `.env` and fill in the values, including your own secret `PII_SALT` (never share or commit it)
 2. `make setup` (installs the packages and the pre-commit checks, which run on every commit)
-3. `make up`, then run `sql/00_setup_sales.sql` and `sql/01_setup_customers.sql` in Postgres
+3. `make up`, then run `sql/00_setup_sales.sql`, `sql/01_setup_customers.sql` and `sql/02_setup_orders_inventory.sql` in Postgres
 4. `make all` (load with dlt, build and test with dbt)
 5. `make dashboard`, then open http://localhost:8501
 6. Optional, to schedule it: `make airflow-build`, `make airflow-up`, then turn on `islandmart_elt_daily` at http://localhost:8080
@@ -360,6 +360,16 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 ![Data Factory pipeline](docs/images/adf_pipeline.png)
 ![Data Factory run succeeded](docs/images/adf_run_succeeded.png)
 
+
+### Local lake with Terraform (v2)
+
+Docker Compose runs the app database (Postgres and pgAdmin); Terraform runs the lake. Each container has one owner, so the two tools never fight over it.
+
+- `terraform/local` creates a Docker network (`islandmart-net`), a volume (`islandmart_lake`) and the Azurite container (`islandmart-azurite`, port 10000, the same address as in `.env`).
+- `python/create_lake_containers.py` creates the bronze, silver and gold containers inside it, and is safe to run again.
+- `make lake-up` does both; `make lake-down` removes them, including the files in the lake (bronze can always be reloaded from the sources).
+
+Bronze holds data exactly as it arrived, silver holds it cleaned and with personal data masked, and gold holds the answers to business questions. IslandRide uses the same Terraform pattern on the same port, so only one Azurite runs at a time.
 
 ## Zero-ETL: live inventory with DuckDB federation
 
