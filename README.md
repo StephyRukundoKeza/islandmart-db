@@ -1,18 +1,26 @@
 # IslandMart DB
 
-IslandMart is a fictional goods shop in Mauritius, so this project was built to practise using Docker to run a database and connect multiple database GUIs to it. In this case, we have pgAdmin and DBeaver, both connected to one PostgreSQL database. It also loads and cleans data in the database using two of the 3 pipeline designs, which are ETL and ELT, and it uses Airflow to have everything automated.
+IslandMart is a fictional goods shop in Mauritius, so this project was built to practise using Docker to run a database and connect multiple database GUIs to it. In this case, we have pgAdmin and DBeaver, both connected to one PostgreSQL database. It also loads and cleans data using all 3 pipeline designs, which are ETL, ELT and Zero-ETL, streams order events through Redpanda, and uses Airflow to have everything automated.
+
+It is now being upgraded to IslandMart v2 (the capstone, on the `v2` branch): see the [design doc](docs/design.md) for the requirements, architecture, data model and plan, and the [Month 2 retrospective](docs/retro_month2.md).
 
 ## Stack
-Postgres 17 and pgAdmin in Docker Compose, Python (pandas + SQLAlchemy + requests + pyarrow + PyYAML), dlt, dbt, DuckDB, uv.
+Postgres 17 with pgvector and pgAdmin in Docker Compose, Python (pandas + SQLAlchemy + requests + pyarrow + PyYAML), dlt, dbt, DuckDB, Airflow 3, Soda Core, Redpanda (Kafka), Azurite and Azure (ADLS Gen2, Data Factory), Terraform, sentence-transformers, Streamlit, pytest, sqlfluff, pre-commit, GitHub Actions, uv.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     api[DummyJSON API] --> dltA[dlt: dlt_dummyjson.py]
-    pg[(Postgres app DB: products, customers, sales)] --> dltB[dlt: dlt_islandmart_postgres.py]
+    fx[Frankfurter API: currency rates] --> dltC[dlt: dlt_currency_rates.py]
+    pg[(Postgres app DB: products, customers, sales, orders, inventory)] --> dltB[dlt: dlt_islandmart_postgres.py]
+    soda{{Soda checks}} -. checks first .-> pg
     dltA --> raw[(DuckDB raw tables)]
     dltB --> raw
+    dltC --> raw
+    dltB -- "no customers" --> lake[(Lake bronze: Azurite)]
+    dltC --> lake
+    pg -- "order moves via the outbox" --> relay[relay_outbox.py] --> rp[[Redpanda: order-events]] --> sink[consume_order_events.py] --> lake
     raw --> stg[dbt staging]
     stg --> snap[dbt snapshot: customers SCD2]
     stg --> int[dbt intermediate]
@@ -20,7 +28,10 @@ flowchart LR
     seeds[dbt seeds: stores, holidays] --> marts
     int --> marts[dbt marts: fct_orders + dims]
     marts --> dash[Streamlit dashboard]
-    airflow{{Airflow DAG, daily}} -. runs .-> dltA
+    marts --> pub[publish_analytics.py] --> ana[(Analysts' DuckDB: no PII)]
+    stg --> emb[embed_products.py] --> vec[(Postgres pgvector: semantic search)]
+    airflow{{Airflow DAG, daily}} -. runs .-> soda
+    airflow -. runs .-> dltA
     airflow -. runs .-> dltB
     airflow -. runs .-> stg
 ```
@@ -29,7 +40,8 @@ flowchart LR
 
 Install these before starting:
 - [uv](https://docs.astral.sh/uv/) (Python and the project's packages)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Postgres, pgAdmin and Airflow)
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Postgres, pgAdmin, Airflow, Azurite and Redpanda)
+- [Terraform](https://developer.hashicorp.com/terraform/install) (creates the local lake and Redpanda)
 - `make` (on Windows: `winget install GnuWin32.Make`, or run the commands under each target in the Makefile by hand)
 - Git
 
@@ -37,26 +49,34 @@ Install these before starting:
 
 1. Copy `.env.example` to `.env` and fill in the values, including your own secret `PII_SALT` (never share or commit it)
 2. `make setup` (installs the packages and the pre-commit checks, which run on every commit)
-3. `make up`, then run `sql/00_setup_sales.sql`, `sql/01_setup_customers.sql` and `sql/02_setup_orders_inventory.sql` in Postgres
+3. `make up`, then run `sql/00_setup_sales.sql`, `sql/01_setup_customers.sql`, `sql/02_setup_orders_inventory.sql` and `sql/03_setup_outbox.sql` in Postgres
 4. `make all` (load with dlt, build and test with dbt)
 5. `make dashboard`, then open http://localhost:8501
 6. Optional, to schedule it: `make airflow-build`, `make airflow-up`, then turn on `islandmart_elt_daily` at http://localhost:8080
+7. Optional, for v2: `make lake-up` (local lake and Redpanda with Terraform), then `make move`, `make relay`, `make consume` for the order events
 
 ## Folder structure
 
     islandmart-db/
+    ├── .github/workflows/  CI: lint and tests on every pull request
+    ├── adf/                Azure Data Factory practice pipeline
     ├── airflow/            Airflow 3: custom image (Dockerfile), DAG in dags/
     ├── contracts/          data contract for the supplier products
-    ├── docs/               star schema diagram, Month 1 retrospective
+    ├── docs/               v2 design doc, Month 2 retrospective, star schema, warehouse comparison
     ├── islandmart_dbt/     dbt project: staging, intermediate, marts, snapshots, seeds, tests
-    ├── python/             dlt pipelines, dashboard, Dagster, and earlier learning scripts
-    ├── sql/                Postgres setup scripts and SQL practice
+    ├── python/             dlt pipelines, order events (outbox, relay, bronze sink), semantic search, dashboard, Dagster, and earlier learning scripts
+    ├── soda/               data quality checks on the source
+    ├── sql/                Postgres setup scripts (tables, trigger, outbox) and SQL practice
+    ├── terraform/          azure/ (cloud lake and Data Factory) and local/ (Docker: Azurite and Redpanda)
+    ├── tests/              pytest tests (fake data and fake services, so CI needs no database)
     ├── docker-compose.yml  IslandMart Postgres + pgAdmin
     └── Makefile            shortcuts (make help)
 
 ## Data quality and reliability
 - dbt tests: unique, not_null, accepted_values, relationships, singular tests (amount = quantity x price, one current version per customer, raw vs staging row counts, valid quantities and prices), a unit test, and a warning for products never sold.
-- Airflow: tasks run in order, 2 retries each, one run at a time (DuckDB allows one writer), and an alert written to `logs/airflow_alerts.log` when a task fails for good.
+- Soda: checks on the source run first in Airflow; a failed check stops the pipeline (see "Data quality: Soda checks and alerts in Airflow" below).
+- Airflow: tasks run in order, 2 retries each (0 for the Soda checks, since retrying doesn't fix bad data), one run at a time (DuckDB allows one writer), and an alert written to `logs/airflow_alerts.log` when a task fails for good.
+- Code: pytest tests, sqlfluff and pre-commit run on every commit and in GitHub Actions on every pull request (see "CI/CD" below).
 - Logging: the dlt pipelines write to `logs/pipeline.log`.
 
 
@@ -193,7 +213,7 @@ Hence, I have now implemented the star schema in dbt, and I have learned that fo
 
 ### Where the data comes from
 - `sql/01_setup_customers.sql` adds 500 customers (Mauritian towns and districts) to Postgres and links every sale to a customer and a store.
-- `python/dlt_islandmart_postgres.py` loads products, customers and sales from Postgres into DuckDB (`raw_islandmart`) with dlt: products are replaced, customers are loaded incrementally on `updated_at` and merged, sales are loaded incrementally on `sale_id` and appended. `--refresh` rebuilds everything from scratch.
+- `python/dlt_islandmart_postgres.py` loads products, customers and sales from Postgres into DuckDB (`raw_islandmart`) with dlt: products are replaced, customers are loaded incrementally on `updated_at` and merged, sales are loaded incrementally on `sale_id` and appended. In v2 it also loads orders and inventory (see "New sources and order events (v2)"). `--refresh` rebuilds everything from scratch.
 - Seeds: `stores.csv` (5 stores) and `mauritius_public_holidays_2026.csv`.
 
 ### Layers
@@ -213,6 +233,7 @@ While building the star schema in dbt, I wanted to see what happens when a clien
 - Generic tests: `unique`, `not_null`, `accepted_values`, `relationships` (every key in `fct_orders` exists in its dimension).
 - Singular tests: amount = quantity x price, and exactly one current version per customer.
 - Unit test: staging keeps the most recently updated row when a product appears twice.
+- Privacy test: `assert_no_pii_in_models` fails if any table dbt builds has a column named `email`, `phone`, `first_name`, `last_name` or `address`.
 
 The reason tests were added to this project is to make it easy to catch mistakes, so a data engineer can see when the rules they set are broken much faster, before bad data reaches the marts.
 
@@ -315,10 +336,10 @@ It's also important to note that I set it up in a way that if an error happens (
 Below are the processes that are now happening automatically:
 
     Airflow DAG islandmart_elt_daily (daily)
-      load_dummyjson_api -> load_postgres_to_duckdb -> dbt_build -> dbt_test
+      soda_source_checks -> load_dummyjson_api -> load_postgres_to_duckdb -> dbt_build -> dbt_test
       Streamlit dashboard reads the marts from warehouse/islandmart.duckdb
 
-- `airflow/dags/islandmart_elt_daily.py`: 4 tasks in order, 2 retries each, and an alert when a task fails for good (written to the task log and `logs/airflow_alerts.log`).
+- `airflow/dags/islandmart_elt_daily.py`: 5 tasks in order (the Soda checks were added first later), 2 retries each (0 for the Soda checks), and an alert when a task fails for good (written to the task log and `logs/airflow_alerts.log`).
 - `airflow/Dockerfile` + `airflow/requirements.txt`: Airflow runs from a custom Docker image with dlt and dbt pre-installed, instead of installing packages at every start.
 - `python/dashboard.py`: Streamlit dashboard with revenue, revenue per month, revenue by district, holidays vs normal days, and the top 10 products.
 
@@ -430,6 +451,17 @@ Two lessons from building it: a currency bug where both currencies shared one mo
 | `warehouse/islandmart_analytics.duckdb` | only the approved marts, with hashed emails | analysts and dashboards |
 
 `python/publish_analytics.py` copies only an approved list of tables (deny by default), checks that no column is named `email`, `phone`, `first_name` or `last_name`, and only then replaces the analysts' file. Reading `raw_islandmart.customers` from the analysts' file fails because the table does not exist there. In Postgres, Snowflake or BigQuery, the same rule would be enforced with roles and `GRANT SELECT` on the marts only.
+
+## CI/CD: tests, linting and pre-commit
+
+Every change is checked automatically, so nothing that breaks the pipeline or leaks a secret reaches `main`:
+
+- pytest tests in `tests/` use fake data and fake services (a fake warehouse, a fake embedder, a fake storage client, fake Kafka and database objects), so they run in seconds with no database, lake or broker.
+- sqlfluff lints all the dbt SQL (`islandmart_dbt/.sqlfluff`).
+- pre-commit runs on every commit: a guard that blocks `.env`, databases, logs and Terraform state, a private key check, sqlfluff and pytest. `make setup` installs it.
+- GitHub Actions (`.github/workflows/ci.yml`) runs the same pre-commit checks on every pull request, so skipping them locally doesn't help.
+
+Real data is checked separately, every day in Airflow, by Soda (the source) and dbt tests (the models), because CI never sees the real data.
 
 ## AI-ready data: semantic search with pgvector
 
