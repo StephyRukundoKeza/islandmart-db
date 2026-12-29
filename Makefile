@@ -1,5 +1,5 @@
     # IslandMart pipeline shortcuts. Run from the project root, e.g. `make all`.
-.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup embed search lake-up lake-down
+.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup embed search lake-up lake-down move relay consume
 
 help:
 	@echo "make up             start the IslandMart Postgres database"
@@ -17,6 +17,9 @@ help:
 	@echo "make search Q=\"...\" semantic search over products"
 	@echo "make lake-up        create the local lake (Terraform: Azurite) and its bronze/silver/gold containers"
 	@echo "make lake-down      remove the local lake, including its files"
+	@echo "make move           move 20 orders one stage forward (writes their events to the outbox)"
+	@echo "make relay          send waiting order events from the outbox to Redpanda"
+	@echo "make consume        write new order events from Redpanda into bronze"
 
 up:
 	docker compose up -d
@@ -67,3 +70,12 @@ lake-up:
 
 lake-down:
 	cd terraform/local && terraform destroy -auto-approve
+
+move:
+	uv run python python/move_orders.py --moves 20
+
+relay:
+	uv run python python/relay_outbox.py
+
+consume:
+	uv run python python/consume_order_events.py

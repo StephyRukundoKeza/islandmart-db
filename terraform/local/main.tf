@@ -46,3 +46,40 @@ resource "docker_container" "azurite" {
     name = docker_network.islandmart.name
   }
 }
+
+
+resource "docker_image" "redpanda" {
+  name         = "docker.redpanda.com/redpandadata/redpanda:v26.3.2"
+  keep_locally = true
+}
+
+resource "docker_volume" "redpanda" {
+  name = "islandmart_redpanda"
+}
+
+resource "docker_container" "redpanda" {
+  name    = "islandmart-redpanda"
+  image   = docker_image.redpanda.image_id
+  restart = "unless-stopped"
+  command = [
+    "redpanda", "start",
+    "--mode", "dev-container",
+    "--smp", "1",
+    "--kafka-addr", "internal://0.0.0.0:9092,external://0.0.0.0:29092",
+    "--advertise-kafka-addr", "internal://islandmart-redpanda:9092,external://127.0.0.1:29092",
+  ]
+
+  ports {
+    internal = 29092
+    external = 29092
+  }
+
+  volumes {
+    volume_name    = docker_volume.redpanda.name
+    container_path = "/var/lib/redpanda/data"
+  }
+
+  networks_advanced {
+    name = docker_network.islandmart.name
+  }
+}

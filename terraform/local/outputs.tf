@@ -6,3 +6,9 @@ output "lake_endpoint" {
 output "network" {
   value = docker_network.islandmart.name
 }
+
+
+output "kafka_bootstrap" {
+  description = "Where Python scripts on this PC connect to Redpanda"
+  value       = "127.0.0.1:29092"
+}

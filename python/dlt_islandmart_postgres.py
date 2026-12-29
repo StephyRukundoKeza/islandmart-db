@@ -18,22 +18,35 @@ DUCKDB_PATH = os.getenv("DUCKDB_PATH", "warehouse/islandmart.duckdb")
 
 
 @dlt.source(name="islandmart")
-def islandmart_source():
+def islandmart_source(include_customers=True):
     # Small table with a known id conflict: reload it fully each run, clean it in dbt
     products = sql_table(credentials=PG_URL, table="products")
     products.apply_hints(write_disposition="replace")
-
-    # Customers change over time: only rows updated since the last run, upserted on customer_id
-    customers = sql_table(
-        credentials=PG_URL, table="customers", incremental=dlt.sources.incremental("updated_at")
-    )
-    customers.apply_hints(primary_key="customer_id", write_disposition="merge")
 
     # Sales are never edited: only new sale_ids, appended
     sales = sql_table(credentials=PG_URL, table="sales", incremental=dlt.sources.incremental("sale_id"))
     sales.apply_hints(write_disposition="append")
 
-    return products, customers, sales
+    # Orders change status over days: only rows updated since the last run, merged on order_id
+    orders = sql_table(credentials=PG_URL, table="orders", incremental=dlt.sources.incremental("updated_at"))
+    orders.apply_hints(primary_key="order_id", write_disposition="merge")
+
+    # Stock changes all day: only changed rows, merged on the store + product pair
+    inventory = sql_table(credentials=PG_URL, table="inventory", incremental=dlt.sources.incremental("updated_at"))
+    inventory.apply_hints(primary_key=["store_id", "product_id"], write_disposition="merge")
+
+    resources = [products, sales, orders, inventory]
+
+    # Customers hold personal data: kept out of the lake; from Day 39, Spark masks them before they land
+    if include_customers:
+        customers = sql_table(
+            credentials=PG_URL, table="customers", incremental=dlt.sources.incremental("updated_at")
+        )
+        customers.apply_hints(primary_key="customer_id", write_disposition="merge")
+        resources.append(customers)
+
+    return resources
+
 
 if __name__ == "__main__":
        parser = argparse.ArgumentParser(description=__doc__)
@@ -75,7 +88,7 @@ if __name__ == "__main__":
        logger.info("Starting load to %s (refresh=%s)", args.destination, args.refresh)
        try:
            load_info = pipeline.run(
-               islandmart_source(),
+               islandmart_source(include_customers=args.destination == "duckdb"),
                loader_file_format=file_format,
                refresh="drop_sources" if args.refresh else None,
            )

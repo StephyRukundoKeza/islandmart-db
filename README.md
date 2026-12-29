@@ -371,6 +371,19 @@ Docker Compose runs the app database (Postgres and pgAdmin); Terraform runs the 
 
 Bronze holds data exactly as it arrived, silver holds it cleaned and with personal data masked, and gold holds the answers to business questions. IslandRide uses the same Terraform pattern on the same port, so only one Azurite runs at a time.
 
+### New sources and order events (v2)
+
+ELT into bronze: `dlt_islandmart_postgres.py` now loads `orders` (incremental on `updated_at`, merged on `order_id`) and `inventory` (incremental on `updated_at`, merged on `store_id` + `product_id`). A Postgres trigger sets `updated_at` on every update, so an app can never forget and the incremental load never misses a change. Customers go to the DuckDB warehouse but not to the lake: from Day 39, Spark masks their personal data before it lands. `dlt_currency_rates.py` loads daily USD and EUR to MUR rates from the Frankfurter API (incremental on `date`, merged on `date` + `base` + `quote`). In the lake, Parquet files can't be updated in place, so dlt appends; bronze keeps every version and later layers keep the latest.
+
+Order events use the outbox pattern, so an order can never move without its event:
+1. `move_orders.py` (playing the shop's app) moves an order one stage forward and writes the event to `order_events_outbox` in the same transaction.
+2. `relay_outbox.py` sends waiting events to Redpanda (`order-events`, keyed by `order_id` so each order's events stay in order) and marks them sent only after Redpanda confirms. A crash means an event is sent again, never lost.
+3. `consume_order_events.py` writes the events as Parquet into `bronze/islandmart/order_events/event_date=.../`, and moves its Redpanda bookmark only after the file is written.
+
+Run it: `make move`, `make relay`, `make consume`.
+
+Two lessons from building it: a currency bug where both currencies shared one moving watermark (fixed by using the watermark from the start of the run, then backfilled with `--refresh`), and Redpanda advertising `localhost`, which on Windows resolved to IPv6 and failed (fixed by advertising `127.0.0.1`).
+
 ## Zero-ETL: live inventory with DuckDB federation
 
 `python/zero_etl_inventory.py` attaches the live IslandMart Postgres to DuckDB (read-only) and joins it with the lake's `fct_orders.parquet` in one query, with no copy pipeline. It answers: "For our best-selling products, how much stock do we have right now?"

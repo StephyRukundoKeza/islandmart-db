@@ -68,6 +68,22 @@ SET address = (1 + floor(random() * 200)::int) || ' '
     || ', ' || town
 WHERE address IS NULL;
 
+-- The database sets updated_at on every update, so incremental loads never miss a change
+CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger AS $$
+BEGIN
+    NEW.updated_at = now();   -- NEW is the row as it will be saved
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE TRIGGER orders_set_updated_at
+    BEFORE UPDATE ON orders
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+CREATE OR REPLACE TRIGGER inventory_set_updated_at
+    BEFORE UPDATE ON inventory
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 ANALYZE orders;
 ANALYZE inventory;
 ANALYZE customers;
