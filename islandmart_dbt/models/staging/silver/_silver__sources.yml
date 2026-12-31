@@ -1,0 +1,11 @@
+version: 2
+
+sources:
+  - name: silver
+    schema: silver
+    description: Clean, masked tables from the lake's silver layer, loaded into the warehouse by python/load_silver_to_warehouse.py
+    tables:
+      - name: customers
+        description: Customers with the email hashed and names, phone and address removed (python/etl_customers_silver.py)
+      - name: order_events
+        description: One row per order event, duplicates removed (python/silver_order_events.py)

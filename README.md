@@ -13,12 +13,14 @@ Postgres 17 with pgvector and pgAdmin in Docker Compose, Python (pandas + SQLAlc
 flowchart LR
     api[DummyJSON API] --> dltA[dlt: dlt_dummyjson.py]
     fx[Frankfurter API: currency rates] --> dltC[dlt: dlt_currency_rates.py]
-    pg[(Postgres app DB: products, customers, sales, orders, inventory)] --> dltB[dlt: dlt_islandmart_postgres.py]
+    pg[(Postgres app DB: products, customers, sales, orders, inventory)] -- "no customers" --> dltB[dlt: dlt_islandmart_postgres.py]
+    pg -- customers --> etl[ETL: etl_customers_silver.py masks PII] --> silver[(Lake silver: masked customers, clean order events)]
+    silver --> loadS[load_silver_to_warehouse.py] --> raw
     soda{{Soda checks}} -. checks first .-> pg
     dltA --> raw[(DuckDB raw tables)]
     dltB --> raw
     dltC --> raw
-    dltB -- "no customers" --> lake[(Lake bronze: Azurite)]
+    dltB --> lake[(Lake bronze: Azurite)]
     dltC --> lake
     pg -- "order moves via the outbox" --> relay[relay_outbox.py] --> rp[[Redpanda: order-events]] --> sink[consume_order_events.py] --> lake
     raw --> stg[dbt staging]
@@ -213,7 +215,7 @@ Hence, I have now implemented the star schema in dbt, and I have learned that fo
 
 ### Where the data comes from
 - `sql/01_setup_customers.sql` adds 500 customers (Mauritian towns and districts) to Postgres and links every sale to a customer and a store.
-- `python/dlt_islandmart_postgres.py` loads products, customers and sales from Postgres into DuckDB (`raw_islandmart`) with dlt: products are replaced, customers are loaded incrementally on `updated_at` and merged, sales are loaded incrementally on `sale_id` and appended. In v2 it also loads orders and inventory (see "New sources and order events (v2)"). `--refresh` rebuilds everything from scratch.
+- `python/dlt_islandmart_postgres.py` loads products and sales from Postgres into DuckDB (`raw_islandmart`) with dlt: products are replaced, sales are loaded incrementally on `sale_id` and appended. In v2 it also loads orders and inventory (see "New sources and order events (v2)"). Customers used to be loaded raw here (incrementally on `updated_at` and merged); since v2 they are never loaded raw, and come masked from silver instead (see "dbt reads v2"). `--refresh` rebuilds everything from scratch.
 - Seeds: `stores.csv` (5 stores) and `mauritius_public_holidays_2026.csv`.
 
 ### Layers
@@ -423,6 +425,18 @@ Run them: `make etl-customers`, `make silver-events`, `make stock`.
 - Incremental models never revisit old rows: after the customer history changed, 199 old sales still pointed to a deleted version. `dbt build --select fct_orders+ --full-refresh` rebuilt them.
 - Turning a timestamp into a date depends on the time zone (23:59 UTC is already the next day in Mauritius), so silver's daily files are always cut in UTC.
 
+### dbt reads v2: new staging models and masked customers
+
+`python/load_silver_to_warehouse.py` copies the lake's silver tables into the warehouse's `silver` schema (replacing them each run), so dbt reads them as normal sources. I copy instead of reading the lake directly from dbt, because it works the same in dbt Fusion and later inside Airflow's container; the copy only ever holds masked data.
+
+New staging models, each with tests:
+- `stg_silver__customers` (masked) and `stg_silver__order_events` (one row per event; every event's order must exist).
+- `stg_islandmart__orders`, `stg_islandmart__inventory` and `stg_currency__rates`, from the warehouse's raw tables, which dlt already merged. Two singular tests check keys made of several columns (store + product, date + currency pair).
+
+`dim_customer` is now built from masked data only: the customer snapshot reads `stg_silver__customers` instead of the raw table. Because the hashes were already identical (500 of 500), the switch created no fake versions: still 500 rows for 500 customers. Then raw customers were removed from the warehouse completely: dlt no longer loads them, the v1 staging model is gone, and the raw tables were dropped. The shop's app database keeps every customer; analytics knows them only by ID and hash. `python/check_silver_customers.py` checks all of it: 500/500 hashes, 500 snapshot rows, 0 raw customer tables.
+
+Run it: `make etl-customers`, `make load-silver`, then `make dbt`.
+
 ## Zero-ETL: live inventory with DuckDB federation
 
 `python/zero_etl_inventory.py` attaches the live IslandMart Postgres to DuckDB (read-only) and joins it with the lake's `fct_orders.parquet` in one query, with no copy pipeline. It answers: "For our best-selling products, how much stock do we have right now?"
@@ -461,11 +475,11 @@ Run them: `make etl-customers`, `make silver-events`, `make stock`.
 - **The salt must not change:** a new salt gives every customer a new hash, so customers would look like new people and their history would split.
 - **History had to be fixed too:** the customer snapshot only adds rows when `updated_at` changes, so it still held the old MD5 hashes and passed them to `dim_customer`. I rebuilt the snapshot so every stored hash is the new one. In a real system, the history would be re-hashed from the raw data instead, so it is not lost.
 
-**Access control.** Because this pipeline is ELT, the raw tables in the warehouse still hold real emails, names and phones. DuckDB is a single file with no user accounts, so access is controlled by file:
+**Access control.** Because this pipeline was ELT, the raw tables in the warehouse held real emails, names and phones (in v2 they are gone, see "dbt reads v2"). DuckDB is a single file with no user accounts, so access is controlled by file:
 
 | File | Contents | Who uses it |
 |---|---|---|
-| `warehouse/islandmart.duckdb` | everything, including the raw tables with PII | the pipeline only (dlt, dbt, Airflow) |
+| `warehouse/islandmart.duckdb` | everything (in v1 this included the raw tables with PII) | the pipeline only (dlt, dbt, Airflow) |
 | `warehouse/islandmart_analytics.duckdb` | only the approved marts, with hashed emails | analysts and dashboards |
 
 `python/publish_analytics.py` copies only an approved list of tables (deny by default), checks that no column is named `email`, `phone`, `first_name` or `last_name`, and only then replaces the analysts' file. Reading `raw_islandmart.customers` from the analysts' file fails because the table does not exist there. In Postgres, Snowflake or BigQuery, the same rule would be enforced with roles and `GRANT SELECT` on the marts only.

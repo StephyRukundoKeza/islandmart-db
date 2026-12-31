@@ -206,3 +206,5 @@ Changes made while building, with the reason, so the doc stays true:
 | 29 Dec | Order events go through an outbox table in Postgres before Redpanda | A crash between saving an order and sending its event would lose the event; with the outbox, an event can be sent twice but never lost |
 | 30 Dec | Customers ETL uses DuckDB instead of Spark | Spark was already shown in IslandRide on 5.3 million rows; for 500 customers DuckDB is the right size, and it shares dbt's exact sha256, so hashes match by construction |
 | 31 Dec | Order events bronze to silver use DuckDB, not Spark | DuckDB reads the lake directly and removes duplicates in one query; Spark is for data that outgrows one machine |
+| 31 Dec | dbt reads silver through a copy in the warehouse (`load_silver_to_warehouse.py`) instead of reading the lake directly | Works the same in dbt Fusion and in Airflow's container; the copy only holds masked data |
+| 31 Dec | Raw customers removed from the warehouse; `dim_customer` built from masked silver only | Closes requirement 2 completely: analytics knows customers only by ID and hash |

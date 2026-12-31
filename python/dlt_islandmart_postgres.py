@@ -18,7 +18,7 @@ DUCKDB_PATH = os.getenv("DUCKDB_PATH", "warehouse/islandmart.duckdb")
 
 
 @dlt.source(name="islandmart")
-def islandmart_source(include_customers=True):
+def islandmart_source(include_customers=False):
     # Small table with a known id conflict: reload it fully each run, clean it in dbt
     products = sql_table(credentials=PG_URL, table="products")
     products.apply_hints(write_disposition="replace")
@@ -37,7 +37,8 @@ def islandmart_source(include_customers=True):
 
     resources = [products, sales, orders, inventory]
 
-    # Customers hold personal data: kept out of the lake; from Day 39, Spark masks them before they land
+    # Customers hold personal data: never loaded raw. etl_customers_silver.py masks them before they land.
+    # Kept as an option only for rebuilding v1 locally.
     if include_customers:
         customers = sql_table(
             credentials=PG_URL, table="customers", incremental=dlt.sources.incremental("updated_at")
@@ -88,7 +89,7 @@ if __name__ == "__main__":
        logger.info("Starting load to %s (refresh=%s)", args.destination, args.refresh)
        try:
            load_info = pipeline.run(
-               islandmart_source(include_customers=args.destination == "duckdb"),
+               islandmart_source(),
                loader_file_format=file_format,
                refresh="drop_sources" if args.refresh else None,
            )

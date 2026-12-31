@@ -1,0 +1,12 @@
+version: 2
+
+models:
+  - name: stg_currency__rates
+    description: One rate per day per currency pair (USD or EUR to MUR).
+    columns:
+      - name: rate_date
+        data_tests:
+          - not_null
+      - name: rate
+        data_tests:
+          - not_null
