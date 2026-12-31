@@ -6,5 +6,6 @@ sources:
     description: IslandMart's app database (Postgres), loaded raw into DuckDB by dlt (python/dlt_islandmart_postgres.py)
     tables:
       - name: products
-      - name: customers
       - name: sales
+      - name: orders
+      - name: inventory

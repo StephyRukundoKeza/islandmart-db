@@ -6,9 +6,10 @@ import duckdb
 from dotenv import load_dotenv
 
 load_dotenv()
+os.environ["PGPASSWORD"] = os.environ["POSTGRES_PASSWORD"]   # passed separately, so errors never show it
 PG = (
     f"dbname={os.environ['POSTGRES_DB']} user={os.environ['POSTGRES_USER']} "
-    f"password={os.environ['POSTGRES_PASSWORD']} host=localhost port={os.environ.get('DB_PORT', '5433')}"
+    f"host=localhost port={os.environ.get('DB_PORT', '5433')}"
 )
 
 con = duckdb.connect()

@@ -16,3 +16,22 @@ checks for sales:
   - values in (product_id) must exist in products (product_id)   # consistency: no sales of unknown products
   - freshness(sale_date):
       warn: when > 2d
+
+checks for orders:
+  - row_count > 0
+  - duplicate_count(order_id) = 0                 # uniqueness: one row per order
+  - invalid_count(status) = 0:
+      valid values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+  - values in (customer_id) must exist in customers (customer_id)   # consistency: no orders from unknown customers
+  - freshness(updated_at):
+      warn: when > 1d                             # no order moved for a day: something is stuck
+
+checks for inventory:
+  - row_count > 0
+  - duplicate_count(store_id, product_id) = 0     # uniqueness: one row per product per store
+  - invalid_count(stock_qty) = 0:
+      valid min: 0                                # validity: no negative stock
+  - values in (product_id) must exist in products (product_id)
+
+checks for customers:
+  - missing_count(address) = 0                    # completeness: every customer has an address

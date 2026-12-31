@@ -1,0 +1,38 @@
+version: 2
+
+models:
+  - name: stg_silver__customers
+    description: One row per customer, masked before it landed. The only customer data dbt reads in v2.
+    columns:
+      - name: customer_id
+        data_tests:
+          - unique
+          - not_null
+      - name: email_hash
+        data_tests:
+          - not_null
+      - name: loyalty_tier
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Bronze', 'Silver', 'Gold']
+
+  - name: stg_silver__order_events
+    description: One row per order event (an order moving to a stage), from the outbox stream.
+    columns:
+      - name: event_id
+        data_tests:
+          - unique
+          - not_null
+      - name: stage
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+      - name: order_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_islandmart__orders')
+                field: order_id

@@ -30,22 +30,25 @@ models:
         data_tests:
           - not_null
 
-  - name: stg_islandmart__customers
-    description: One row per customer. Names and phone numbers are removed and the email is hashed (privacy).
+  - name: stg_islandmart__orders
+    description: One row per online order, with its current status (v2).
     columns:
-      - name: customer_id
+      - name: order_id
         data_tests:
           - unique
           - not_null
-      - name: email_hash
-        description: SHA-256 hash of the lower-cased email with a secret salt (PII_SALT), so customers can be matched without storing or guessing the email.
-        data_tests:
-          - not_null
-      - name: loyalty_tier
+      - name: current_status
         data_tests:
           - accepted_values:
               arguments:
-                values: ['Bronze', 'Silver', 'Gold']
+                values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+
+  - name: stg_islandmart__inventory
+    description: Stock of each product in each store (v2). One row per store + product, checked by a singular test.
+    columns:
+      - name: stock_on_hand
+        data_tests:
+          - not_null
 
 unit_tests:
   - name: test_products_keeps_latest_duplicate

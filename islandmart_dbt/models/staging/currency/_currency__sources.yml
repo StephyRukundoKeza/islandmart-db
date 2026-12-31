@@ -1,0 +1,8 @@
+version: 2
+
+sources:
+  - name: currency
+    schema: raw_currency
+    description: Daily exchange rates to MUR from the Frankfurter API, loaded by python/dlt_currency_rates.py
+    tables:
+      - name: currency_rates

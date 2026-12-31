@@ -15,6 +15,9 @@ renamed as (
         stock,
         availability_status,
         sku,
+        cast(dimensions__width as decimal(8, 2))     as width_cm,
+        cast(dimensions__height as decimal(8, 2))    as height_cm,
+        cast(dimensions__depth as decimal(8, 2))     as depth_cm,
         meta__updated_at                             as updated_at,
         _dlt_id                                      as dlt_id
     from source

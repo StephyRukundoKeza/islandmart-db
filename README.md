@@ -1,18 +1,28 @@
 # IslandMart DB
 
-IslandMart is a fictional goods shop in Mauritius, so this project was built to practise using Docker to run a database and connect multiple database GUIs to it. In this case, we have pgAdmin and DBeaver, both connected to one PostgreSQL database. It also loads and cleans data in the database using two of the 3 pipeline designs, which are ETL and ELT, and it uses Airflow to have everything automated.
+IslandMart is a fictional goods shop in Mauritius, so this project was built to practise using Docker to run a database and connect multiple database GUIs to it. In this case, we have pgAdmin and DBeaver, both connected to one PostgreSQL database. It also loads and cleans data using all 3 pipeline designs, which are ETL, ELT and Zero-ETL, streams order events through Redpanda, and uses Airflow to have everything automated.
+
+It is now being upgraded to IslandMart v2 (the capstone, on the `v2` branch): see the [design doc](docs/design.md) for the requirements, architecture, data model and plan, and the [Month 2 retrospective](docs/retro_month2.md).
 
 ## Stack
-Postgres 17 and pgAdmin in Docker Compose, Python (pandas + SQLAlchemy + requests + pyarrow + PyYAML), dlt, dbt, DuckDB, uv.
+Postgres 17 with pgvector and pgAdmin in Docker Compose, Python (pandas + SQLAlchemy + requests + pyarrow + PyYAML), dlt, dbt, DuckDB, Airflow 3, Soda Core, Redpanda (Kafka), Azurite and Azure (ADLS Gen2, Data Factory), Terraform, sentence-transformers, Streamlit, pytest, sqlfluff, pre-commit, GitHub Actions, uv.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     api[DummyJSON API] --> dltA[dlt: dlt_dummyjson.py]
-    pg[(Postgres app DB: products, customers, sales)] --> dltB[dlt: dlt_islandmart_postgres.py]
+    fx[Frankfurter API: currency rates] --> dltC[dlt: dlt_currency_rates.py]
+    pg[(Postgres app DB: products, customers, sales, orders, inventory)] -- "no customers" --> dltB[dlt: dlt_islandmart_postgres.py]
+    pg -- customers --> etl[ETL: etl_customers_silver.py masks PII] --> silver[(Lake silver: masked customers, clean order events)]
+    silver --> loadS[load_silver_to_warehouse.py] --> raw
+    soda{{Soda checks}} -. checks first .-> pg
     dltA --> raw[(DuckDB raw tables)]
     dltB --> raw
+    dltC --> raw
+    dltB --> lake[(Lake bronze: Azurite)]
+    dltC --> lake
+    pg -- "order moves via the outbox" --> relay[relay_outbox.py] --> rp[[Redpanda: order-events]] --> sink[consume_order_events.py] --> lake
     raw --> stg[dbt staging]
     stg --> snap[dbt snapshot: customers SCD2]
     stg --> int[dbt intermediate]
@@ -20,7 +30,10 @@ flowchart LR
     seeds[dbt seeds: stores, holidays] --> marts
     int --> marts[dbt marts: fct_orders + dims]
     marts --> dash[Streamlit dashboard]
-    airflow{{Airflow DAG, daily}} -. runs .-> dltA
+    marts --> pub[publish_analytics.py] --> ana[(Analysts' DuckDB: no PII)]
+    stg --> emb[embed_products.py] --> vec[(Postgres pgvector: semantic search)]
+    airflow{{Airflow DAG, daily}} -. runs .-> soda
+    airflow -. runs .-> dltA
     airflow -. runs .-> dltB
     airflow -. runs .-> stg
 ```
@@ -29,7 +42,8 @@ flowchart LR
 
 Install these before starting:
 - [uv](https://docs.astral.sh/uv/) (Python and the project's packages)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Postgres, pgAdmin and Airflow)
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Postgres, pgAdmin, Airflow, Azurite and Redpanda)
+- [Terraform](https://developer.hashicorp.com/terraform/install) (creates the local lake and Redpanda)
 - `make` (on Windows: `winget install GnuWin32.Make`, or run the commands under each target in the Makefile by hand)
 - Git
 
@@ -37,26 +51,34 @@ Install these before starting:
 
 1. Copy `.env.example` to `.env` and fill in the values, including your own secret `PII_SALT` (never share or commit it)
 2. `make setup` (installs the packages and the pre-commit checks, which run on every commit)
-3. `make up`, then run `sql/00_setup_sales.sql` and `sql/01_setup_customers.sql` in Postgres
+3. `make up`, then run `sql/00_setup_sales.sql`, `sql/01_setup_customers.sql`, `sql/02_setup_orders_inventory.sql` and `sql/03_setup_outbox.sql` in Postgres
 4. `make all` (load with dlt, build and test with dbt)
 5. `make dashboard`, then open http://localhost:8501
 6. Optional, to schedule it: `make airflow-build`, `make airflow-up`, then turn on `islandmart_elt_daily` at http://localhost:8080
+7. Optional, for v2: `make lake-up` (local lake and Redpanda with Terraform), then `make move`, `make relay`, `make consume` for the order events
 
 ## Folder structure
 
     islandmart-db/
+    ├── .github/workflows/  CI: lint and tests on every pull request
+    ├── adf/                Azure Data Factory practice pipeline
     ├── airflow/            Airflow 3: custom image (Dockerfile), DAG in dags/
     ├── contracts/          data contract for the supplier products
-    ├── docs/               star schema diagram, Month 1 retrospective
+    ├── docs/               v2 design doc, Month 2 retrospective, star schema, warehouse comparison
     ├── islandmart_dbt/     dbt project: staging, intermediate, marts, snapshots, seeds, tests
-    ├── python/             dlt pipelines, dashboard, Dagster, and earlier learning scripts
-    ├── sql/                Postgres setup scripts and SQL practice
+    ├── python/             dlt pipelines, order events (outbox, relay, bronze sink), semantic search, dashboard, Dagster, and earlier learning scripts
+    ├── soda/               data quality checks on the source
+    ├── sql/                Postgres setup scripts (tables, trigger, outbox) and SQL practice
+    ├── terraform/          azure/ (cloud lake and Data Factory) and local/ (Docker: Azurite and Redpanda)
+    ├── tests/              pytest tests (fake data and fake services, so CI needs no database)
     ├── docker-compose.yml  IslandMart Postgres + pgAdmin
     └── Makefile            shortcuts (make help)
 
 ## Data quality and reliability
 - dbt tests: unique, not_null, accepted_values, relationships, singular tests (amount = quantity x price, one current version per customer, raw vs staging row counts, valid quantities and prices), a unit test, and a warning for products never sold.
-- Airflow: tasks run in order, 2 retries each, one run at a time (DuckDB allows one writer), and an alert written to `logs/airflow_alerts.log` when a task fails for good.
+- Soda: checks on the source run first in Airflow; a failed check stops the pipeline (see "Data quality: Soda checks and alerts in Airflow" below).
+- Airflow: tasks run in order, 2 retries each (0 for the Soda checks, since retrying doesn't fix bad data), one run at a time (DuckDB allows one writer), and an alert written to `logs/airflow_alerts.log` when a task fails for good.
+- Code: pytest tests, sqlfluff and pre-commit run on every commit and in GitHub Actions on every pull request (see "CI/CD" below).
 - Logging: the dlt pipelines write to `logs/pipeline.log`.
 
 
@@ -193,7 +215,7 @@ Hence, I have now implemented the star schema in dbt, and I have learned that fo
 
 ### Where the data comes from
 - `sql/01_setup_customers.sql` adds 500 customers (Mauritian towns and districts) to Postgres and links every sale to a customer and a store.
-- `python/dlt_islandmart_postgres.py` loads products, customers and sales from Postgres into DuckDB (`raw_islandmart`) with dlt: products are replaced, customers are loaded incrementally on `updated_at` and merged, sales are loaded incrementally on `sale_id` and appended. `--refresh` rebuilds everything from scratch.
+- `python/dlt_islandmart_postgres.py` loads products and sales from Postgres into DuckDB (`raw_islandmart`) with dlt: products are replaced, sales are loaded incrementally on `sale_id` and appended. In v2 it also loads orders and inventory (see "New sources and order events (v2)"). Customers used to be loaded raw here (incrementally on `updated_at` and merged); since v2 they are never loaded raw, and come masked from silver instead (see "dbt reads v2"). `--refresh` rebuilds everything from scratch.
 - Seeds: `stores.csv` (5 stores) and `mauritius_public_holidays_2026.csv`.
 
 ### Layers
@@ -213,6 +235,7 @@ While building the star schema in dbt, I wanted to see what happens when a clien
 - Generic tests: `unique`, `not_null`, `accepted_values`, `relationships` (every key in `fct_orders` exists in its dimension).
 - Singular tests: amount = quantity x price, and exactly one current version per customer.
 - Unit test: staging keeps the most recently updated row when a product appears twice.
+- Privacy test: `assert_no_pii_in_models` fails if any table dbt builds has a column named `email`, `phone`, `first_name`, `last_name` or `address`.
 
 The reason tests were added to this project is to make it easy to catch mistakes, so a data engineer can see when the rules they set are broken much faster, before bad data reaches the marts.
 
@@ -233,6 +256,11 @@ erDiagram
     DIM_PRODUCT ||--o{ FCT_ORDERS : "product_key"
     DIM_STORE ||--o{ FCT_ORDERS : "store_key"
     DIM_CUSTOMER ||--o{ FCT_ORDERS : "customer_key"
+    DIM_DATE ||--o{ FCT_ORDER_EVENTS : "date_key"
+    DIM_STORE ||--o{ FCT_ORDER_EVENTS : "store_key"
+    DIM_STORE ||--o{ ORDER_STATUS_CURRENT : "store_key"
+    FCT_ORDERS ||--o{ MART_DAILY_REVENUE : "sum per day and store"
+    FCT_ORDER_EVENTS ||--o{ ORDER_STATUS_CURRENT : "latest event per order"
 
     FCT_ORDERS {
         BIGINT sale_id PK "degenerate dimension"
@@ -275,9 +303,39 @@ erDiagram
         TIMESTAMP valid_to
         BOOLEAN is_current
     }
+    FCT_ORDER_EVENTS {
+        VARCHAR event_id PK
+        BIGINT order_id
+        BIGINT customer_id
+        INT store_key FK
+        INT date_key FK
+        VARCHAR stage
+        TIMESTAMPTZ event_time
+    }
+    ORDER_STATUS_CURRENT {
+        BIGINT order_id PK
+        BIGINT store_key FK
+        VARCHAR current_status
+        TIMESTAMPTZ status_since
+        BOOLEAN is_stuck
+    }
+    MART_DAILY_REVENUE {
+        INT date_key
+        BIGINT store_key
+        BIGINT sales_lines
+        HUGEINT units_sold
+        DECIMAL revenue_mur
+    }
+    PRODUCT_QUALITY_FLAGS {
+        BIGINT product_id PK "catalogue product"
+        BIGINT breakage_reports
+        BIGINT not_as_described_reports
+        BOOLEAN show_breakage_warning
+    }
 ```
 
 - **Grain of `fct_orders`:** one row per product line in a sale.
+- **v2 gold marts:** `fct_order_events` (one row per order event), `order_status_current` (one row per order), `mart_daily_revenue` (one row per day and store) and `product_quality_flags` (one row per catalogue product, from the DummyJSON reviews, so it has no link to `dim_product`).
 - **Keys:** products, stores and dates use their own IDs as keys. Customers use a surrogate key (one per version), because a customer can have several versions.
 - **Incremental:** `fct_orders` only adds sales with a `sale_id` higher than the last one loaded, so a daily run doesn't rebuild 200,000+ rows.
 - **Macro:** `date_key()` builds the date key the same way in `dim_date` and `fct_orders`.
@@ -315,10 +373,10 @@ It's also important to note that I set it up in a way that if an error happens (
 Below are the processes that are now happening automatically:
 
     Airflow DAG islandmart_elt_daily (daily)
-      load_dummyjson_api -> load_postgres_to_duckdb -> dbt_build -> dbt_test
+      soda_source_checks -> load_dummyjson_api -> load_postgres_to_duckdb -> dbt_build -> dbt_test
       Streamlit dashboard reads the marts from warehouse/islandmart.duckdb
 
-- `airflow/dags/islandmart_elt_daily.py`: 4 tasks in order, 2 retries each, and an alert when a task fails for good (written to the task log and `logs/airflow_alerts.log`).
+- `airflow/dags/islandmart_elt_daily.py`: 5 tasks in order (the Soda checks were added first later), 2 retries each (0 for the Soda checks), and an alert when a task fails for good (written to the task log and `logs/airflow_alerts.log`).
 - `airflow/Dockerfile` + `airflow/requirements.txt`: Airflow runs from a custom Docker image with dlt and dbt pre-installed, instead of installing packages at every start.
 - `python/dashboard.py`: Streamlit dashboard with revenue, revenue per month, revenue by district, holidays vs normal days, and the top 10 products.
 
@@ -361,6 +419,88 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 ![Data Factory run succeeded](docs/images/adf_run_succeeded.png)
 
 
+### Local lake with Terraform (v2)
+
+Docker Compose runs the app database (Postgres and pgAdmin); Terraform runs the lake. Each container has one owner, so the two tools never fight over it.
+
+- `terraform/local` creates a Docker network (`islandmart-net`), a volume (`islandmart_lake`) and the Azurite container (`islandmart-azurite`, port 10000, the same address as in `.env`).
+- `python/create_lake_containers.py` creates the bronze, silver and gold containers inside it, and is safe to run again.
+- `make lake-up` does both; `make lake-down` removes them, including the files in the lake (bronze can always be reloaded from the sources).
+
+Bronze holds data exactly as it arrived, silver holds it cleaned and with personal data masked, and gold holds the answers to business questions. IslandRide uses the same Terraform pattern on the same port, so only one Azurite runs at a time.
+
+### New sources and order events (v2)
+
+ELT into bronze: `dlt_islandmart_postgres.py` now loads `orders` (incremental on `updated_at`, merged on `order_id`) and `inventory` (incremental on `updated_at`, merged on `store_id` + `product_id`). A Postgres trigger sets `updated_at` on every update, so an app can never forget and the incremental load never misses a change. Customers go to the DuckDB warehouse but not to the lake: from Day 39, Spark masks their personal data before it lands. `dlt_currency_rates.py` loads daily USD and EUR to MUR rates from the Frankfurter API (incremental on `date`, merged on `date` + `base` + `quote`). In the lake, Parquet files can't be updated in place, so dlt appends; bronze keeps every version and later layers keep the latest.
+
+Order events use the outbox pattern, so an order can never move without its event:
+1. `move_orders.py` (playing the shop's app) moves an order one stage forward and writes the event to `order_events_outbox` in the same transaction.
+2. `relay_outbox.py` sends waiting events to Redpanda (`order-events`, keyed by `order_id` so each order's events stay in order) and marks them sent only after Redpanda confirms. A crash means an event is sent again, never lost.
+3. `consume_order_events.py` writes the events as Parquet into `bronze/islandmart/order_events/event_date=.../`, and moves its Redpanda bookmark only after the file is written.
+
+Run it: `make move`, `make relay`, `make consume`.
+
+Two lessons from building it: a currency bug where both currencies shared one moving watermark (fixed by using the watermark from the start of the run, then backfilled with `--refresh`), and Redpanda advertising `localhost`, which on Windows resolved to IPv6 and failed (fixed by advertising `127.0.0.1`).
+
+### Pipelines 2 and 3 (v2): customers ETL, order events in silver, live stock
+
+**Pipeline 2, ETL (customers).** `python/etl_customers_silver.py` reads customers from the live Postgres (DuckDB attaches it read-only), hashes the email with `sha256(salt + lower(trim(email)))`, drops first name, last name, phone and address, trims the text columns, keeps the newest row per customer, and only then writes `silver/islandmart/customers/customers.parquet`. A gate stops everything if any output column is personal data. Raw personal data never lands in the lake, which closes v1's gap (v1 hashed emails in dbt, after the raw table had already landed).
+
+I used DuckDB instead of Spark here: I had already shown Spark in IslandRide on 5.3 million rows, and for 500 customers DuckDB is the right size. It also runs the same `sha256` as my dbt macro, so the same customer gets the same hash in v1 and v2. `python/check_silver_customers.py` proves it: 500 customers, 500 identical hashes.
+
+**Order events, bronze to silver.** `python/silver_order_events.py` reads the events straight from bronze, keeps one row per `event_id` (the relay and the consumer can deliver an event twice, never zero times), fixes the types, drops unknown stages, and writes one file per day (in UTC) to `silver/islandmart/order_events/`.
+
+**Pipeline 3, Zero-ETL (stock per store).** `python/zero_etl_stock.py` answers "which products will run out soon, in which store?" by joining the live `inventory` table in Postgres with the sales history in the lake, inside DuckDB, with nothing copied. It lists the products with less than 7 days of stock at the last 30 days' selling speed. Known issue: product 41 is used by two products in the source, so its selling speed looks doubled; Soda already fails on this every morning, and the fix belongs in the shop's data.
+
+Run them: `make etl-customers`, `make silver-events`, `make stock`.
+
+**Lessons from building it:**
+- A space after `PII_SALT=` in `.env` gave dbt and Python two different salts, so every hash differed. Python's dotenv strips spaces; the value dbt received didn't. Fixed by cleaning `.env`, then re-hashing the stored snapshot rows from the raw emails (`python/rehash_customer_history.py`), keeping every history row instead of rebuilding.
+- dbt doesn't read `.env` by itself, so the Makefile now runs `uv run --env-file ../.env dbt ...`. uv's stricter parser then failed on a Windows path with backslashes, so paths in `.env` use forward slashes.
+- Incremental models never revisit old rows: after the customer history changed, 199 old sales still pointed to a deleted version. `dbt build --select fct_orders+ --full-refresh` rebuilt them.
+- Turning a timestamp into a date depends on the time zone (23:59 UTC is already the next day in Mauritius), so silver's daily files are always cut in UTC.
+
+### dbt reads v2: new staging models and masked customers
+
+`python/load_silver_to_warehouse.py` copies the lake's silver tables into the warehouse's `silver` schema (replacing them each run), so dbt reads them as normal sources. I copy instead of reading the lake directly from dbt, because it works the same in dbt Fusion and later inside Airflow's container; the copy only ever holds masked data.
+
+New staging models, each with tests:
+- `stg_silver__customers` (masked) and `stg_silver__order_events` (one row per event; every event's order must exist).
+- `stg_islandmart__orders`, `stg_islandmart__inventory` and `stg_currency__rates`, from the warehouse's raw tables, which dlt already merged. Two singular tests check keys made of several columns (store + product, date + currency pair).
+
+`dim_customer` is now built from masked data only: the customer snapshot reads `stg_silver__customers` instead of the raw table. Because the hashes were already identical (500 of 500), the switch created no fake versions: still 500 rows for 500 customers. Then raw customers were removed from the warehouse completely: dlt no longer loads them, the v1 staging model is gone, and the raw tables were dropped. The shop's app database keeps every customer; analytics knows them only by ID and hash. `python/check_silver_customers.py` checks all of it: 500/500 hashes, 500 snapshot rows, 0 raw customer tables.
+
+Run it: `make etl-customers`, `make load-silver`, then `make dbt`.
+
+### Gold marts (v2)
+
+Four business-ready tables on top of the star schema:
+- `fct_order_events`: one row per order event. It is incremental: each run reads only events at or after the newest one already loaded, and `delete+insert` on `event_id` makes that overlap safe, so a re-run creates no duplicates.
+- `order_status_current`: where every order is now, and `is_stuck` if it is not delivered and has stayed in the same stage longer than `stuck_after_hours` (a dbt var, default 24).
+- `product_quality_flags`: counts of breakage, "not as described" and poor-quality reviews per product. A warning shows when breakage reports go over `breakage_warning_threshold` (default 5).
+- `mart_daily_revenue`: revenue per day per store. A test checks that its total equals `fct_orders`.
+
+**Limits of the sample data:** the synthetic orders never moved, so every undelivered order shows as stuck. The DummyJSON reviews have no breakage comments and no dates, so no breakage warning fires, and the 30-day window can't be applied yet.
+
+### Contracts and the size data contract (v2)
+
+- **Model contracts:** every gold mart (`fct_order_events`, `order_status_current`, `product_quality_flags`, `mart_daily_revenue`) has `contract: enforced: true`, so dbt checks the column names and types before building. If someone renames a column or changes its type, the build fails before a dashboard breaks.
+- **Size data contract:** `stg_dummyjson__products` now has `width_cm`, `height_cm` and `depth_cm`, with `not_null` tests and `assert_every_product_has_a_size` (no size of 0 or below). A product without a real size fails the build, so buyers can always check it fits.
+- `fct_order_events` uses `on_schema_change: append_new_columns`, because dbt Fusion compares type spellings (`BIGINT` vs `bigint`) and would otherwise stop every incremental run; the contract still checks the types.
+- `dbt docs generate` then `dbt docs serve` (with `uv run --env-file ../.env`) shows every model, its columns and the lineage graph.
+
+### Live order tracker (v2)
+
+`python/track_orders_live.py` (`make track`) is a second reader on the `order-events` topic, with its own consumer group (`order-tracker`), so it never moves the bronze writer's position. It keeps `order_tracker` in Postgres: one row per order with its latest stage, which the shop app can read straight away, within seconds of a move instead of the next day.
+
+- **Watermark:** the consumer group's committed offset. It is committed only after Postgres has saved the batch, so a crash means the batch is read again, never lost.
+- **Idempotency:** an upsert on `order_id` that only updates when the new event is newer (`WHERE order_tracker.stage_since < EXCLUDED.stage_since`), so replayed or late events change nothing.
+- **Stuck orders:** once a minute, orders not delivered and at one stage longer than `--stuck-hours` (default 24) go into `stuck_order_alerts`. Its key is (order_id, stage), so each order is alerted once per stage, not every minute.
+- **Broken messages** are skipped, so one bad event can't crash the tracker again on every restart.
+- Tables: `sql/04_setup_order_tracker.sql`. Tests: `tests/test_track_orders_live.py`.
+
+I chose a Python consumer instead of Spark Structured Streaming because it is light on a laptop already running Redpanda and Docker, and Spark was already shown in IslandRide.
+
 ## Zero-ETL: live inventory with DuckDB federation
 
 `python/zero_etl_inventory.py` attaches the live IslandMart Postgres to DuckDB (read-only) and joins it with the lake's `fct_orders.parquet` in one query, with no copy pipeline. It answers: "For our best-selling products, how much stock do we have right now?"
@@ -399,14 +539,25 @@ Locally the lake is **Azurite** (Microsoft's storage emulator in Docker). In the
 - **The salt must not change:** a new salt gives every customer a new hash, so customers would look like new people and their history would split.
 - **History had to be fixed too:** the customer snapshot only adds rows when `updated_at` changes, so it still held the old MD5 hashes and passed them to `dim_customer`. I rebuilt the snapshot so every stored hash is the new one. In a real system, the history would be re-hashed from the raw data instead, so it is not lost.
 
-**Access control.** Because this pipeline is ELT, the raw tables in the warehouse still hold real emails, names and phones. DuckDB is a single file with no user accounts, so access is controlled by file:
+**Access control.** Because this pipeline was ELT, the raw tables in the warehouse held real emails, names and phones (in v2 they are gone, see "dbt reads v2"). DuckDB is a single file with no user accounts, so access is controlled by file:
 
 | File | Contents | Who uses it |
 |---|---|---|
-| `warehouse/islandmart.duckdb` | everything, including the raw tables with PII | the pipeline only (dlt, dbt, Airflow) |
+| `warehouse/islandmart.duckdb` | everything (in v1 this included the raw tables with PII) | the pipeline only (dlt, dbt, Airflow) |
 | `warehouse/islandmart_analytics.duckdb` | only the approved marts, with hashed emails | analysts and dashboards |
 
 `python/publish_analytics.py` copies only an approved list of tables (deny by default), checks that no column is named `email`, `phone`, `first_name` or `last_name`, and only then replaces the analysts' file. Reading `raw_islandmart.customers` from the analysts' file fails because the table does not exist there. In Postgres, Snowflake or BigQuery, the same rule would be enforced with roles and `GRANT SELECT` on the marts only.
+
+## CI/CD: tests, linting and pre-commit
+
+Every change is checked automatically, so nothing that breaks the pipeline or leaks a secret reaches `main`:
+
+- pytest tests in `tests/` use fake data and fake services (a fake warehouse, a fake embedder, a fake storage client, fake Kafka and database objects), so they run in seconds with no database, lake or broker.
+- sqlfluff lints all the dbt SQL (`islandmart_dbt/.sqlfluff`).
+- pre-commit runs on every commit: a guard that blocks `.env`, databases, logs and Terraform state, a private key check, sqlfluff and pytest. `make setup` installs it.
+- GitHub Actions (`.github/workflows/ci.yml`) runs the same pre-commit checks on every pull request, so skipping them locally doesn't help.
+
+Real data is checked separately, every day in Airflow, by Soda (the source) and dbt tests (the models), because CI never sees the real data.
 
 ## AI-ready data: semantic search with pgvector
 
