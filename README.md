@@ -437,6 +437,16 @@ New staging models, each with tests:
 
 Run it: `make etl-customers`, `make load-silver`, then `make dbt`.
 
+### Gold marts (v2)
+
+Four business-ready tables on top of the star schema:
+- `fct_order_events`: one row per order event. It is incremental: each run reads only events at or after the newest one already loaded, and `delete+insert` on `event_id` makes that overlap safe, so a re-run creates no duplicates.
+- `order_status_current`: where every order is now, and `is_stuck` if it is not delivered and has stayed in the same stage longer than `stuck_after_hours` (a dbt var, default 24).
+- `product_quality_flags`: counts of breakage, "not as described" and poor-quality reviews per product. A warning shows when breakage reports go over `breakage_warning_threshold` (default 5).
+- `mart_daily_revenue`: revenue per day per store. A test checks that its total equals `fct_orders`.
+
+**Limits of the sample data:** the synthetic orders never moved, so every undelivered order shows as stuck. The DummyJSON reviews have no breakage comments and no dates, so no breakage warning fires, and the 30-day window can't be applied yet.
+
 ## Zero-ETL: live inventory with DuckDB federation
 
 `python/zero_etl_inventory.py` attaches the live IslandMart Postgres to DuckDB (read-only) and joins it with the lake's `fct_orders.parquet` in one query, with no copy pipeline. It answers: "For our best-selling products, how much stock do we have right now?"

@@ -1,6 +1,6 @@
 with days as (
     select cast(range as date) as full_date
-    from range(date '2026-01-01', date '2027-01-01', interval 1 day)
+    from range(date '2026-01-01', date '2028-01-01', interval 1 day)
 ),
 
 holidays as (

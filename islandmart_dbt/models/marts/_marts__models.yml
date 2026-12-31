@@ -2,7 +2,7 @@ version: 2
 
 models:
   - name: dim_date
-    description: One row per day of 2026, with Mauritian public holidays.
+    description: One row per day of 2026 and 2027, with Mauritian public holidays (the holidays seed covers 2026).
     columns:
       - name: date_key
         description: Date as a number, e.g. 20261102.
@@ -67,3 +67,62 @@ models:
               arguments:
                 to: ref('dim_customer')
                 field: customer_key
+
+  - name: fct_order_events
+    description: "Grain: one row per order event (an order reaching a stage). Incremental on event_time, unique on event_id."
+    columns:
+      - name: event_id
+        data_tests:
+          - unique
+          - not_null
+      - name: stage
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+      - name: store_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_store')
+                field: store_key
+      - name: date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+  - name: order_status_current
+    description: "Grain: one row per order, at its latest stage (the newest of the orders table and the event stream). is_stuck = not delivered and in the same stage longer than var stuck_after_hours (default 24)."
+    columns:
+      - name: order_id
+        data_tests:
+          - unique
+          - not_null
+      - name: current_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+      - name: is_stuck
+        data_tests:
+          - not_null
+
+  - name: product_quality_flags
+    description: "Grain: one row per catalogue product with reviews. A breakage warning shows when breakage reports exceed var breakage_warning_threshold (default 5). The DummyJSON reviews have no dates, so counts cover all reviews, not the last 30 days."
+    columns:
+      - name: product_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: mart_daily_revenue
+    description: "Grain: one row per day per store. Revenue in Mauritian rupees, from fct_orders."
+    columns:
+      - name: date_key
+        data_tests:
+          - not_null
+      - name: store_key
+        data_tests:
+          - not_null
