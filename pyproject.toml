@@ -35,3 +35,6 @@ dev = [
     "pytest>=9.2.0",
     "sqlfluff>=4.6.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

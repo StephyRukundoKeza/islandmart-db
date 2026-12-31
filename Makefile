@@ -1,5 +1,5 @@
     # IslandMart pipeline shortcuts. Run from the project root, e.g. `make all`.
-.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup embed search lake-up lake-down move relay consume etl-customers silver-events stock load-silver
+.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup embed search lake-up lake-down move relay consume etl-customers silver-events stock load-silver track
 
 help:
 	@echo "make up             start the IslandMart Postgres database"
@@ -24,6 +24,7 @@ help:
 	@echo "make silver-events  order events bronze -> silver (duplicates removed)"
 	@echo "make stock          Zero-ETL: products about to run out, live stock + lake sales"
 	@echo "make load-silver    copy the silver tables into the warehouse for dbt"
+	@echo "make track          live order tracker: latest stage per order + stuck-order alerts"
 
 up:
 	docker compose up -d
@@ -95,3 +96,6 @@ stock:
 
 load-silver:
 	uv run python python/load_silver_to_warehouse.py
+
+track:
+	uv run python python/track_orders_live.py --follow

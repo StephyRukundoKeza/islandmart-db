@@ -70,59 +70,142 @@ models:
 
   - name: fct_order_events
     description: "Grain: one row per order event (an order reaching a stage). Incremental on event_time, unique on event_id."
+    config:
+      contract:
+        enforced: true
+      on_schema_change: append_new_columns
     columns:
       - name: event_id
+        data_type: varchar
         data_tests:
           - unique
           - not_null
-      - name: stage
-        data_tests:
-          - accepted_values:
-              arguments:
-                values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+      - name: order_id
+        data_type: bigint
+      - name: customer_id
+        data_type: bigint
       - name: store_key
+        data_type: integer
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_store')
                 field: store_key
       - name: date_key
+        data_type: integer
         data_tests:
           - relationships:
               arguments:
                 to: ref('dim_date')
                 field: date_key
-
-  - name: order_status_current
-    description: "Grain: one row per order, at its latest stage (the newest of the orders table and the event stream). is_stuck = not delivered and in the same stage longer than var stuck_after_hours (default 24)."
-    columns:
-      - name: order_id
-        data_tests:
-          - unique
-          - not_null
-      - name: current_status
+      - name: stage
+        data_type: varchar
         data_tests:
           - accepted_values:
               arguments:
-                values: ['ordered', 'packed', 'shipped', 'out_for_delivery', 'delivered']
+                values:
+                - ordered
+                - packed
+                - shipped
+                - out_for_delivery
+                - delivered
+      - name: event_time
+        data_type: timestamp with time zone
+
+  - name: order_status_current
+    description: "Grain: one row per order, at its latest stage (the newest of the orders table and the event stream). is_stuck = not delivered and in the same stage longer than var stuck_after_hours (default 24)."
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: order_id
+        data_type: bigint
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        data_type: bigint
+      - name: store_key
+        data_type: bigint
+      - name: store_name
+        data_type: varchar
+      - name: ordered_at
+        data_type: timestamp with time zone
+      - name: current_status
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                - ordered
+                - packed
+                - shipped
+                - out_for_delivery
+                - delivered
+      - name: status_since
+        data_type: timestamp with time zone
+      - name: hours_in_status
+        data_type: bigint
       - name: is_stuck
+        data_type: boolean
         data_tests:
           - not_null
 
   - name: product_quality_flags
     description: "Grain: one row per catalogue product with reviews. A breakage warning shows when breakage reports exceed var breakage_warning_threshold (default 5). The DummyJSON reviews have no dates, so counts cover all reviews, not the last 30 days."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: product_id
+        data_type: bigint
         data_tests:
           - unique
           - not_null
+      - name: title
+        data_type: varchar
+      - name: reviews
+        data_type: bigint
+      - name: breakage_reports
+        data_type: bigint
+      - name: not_as_described_reports
+        data_type: bigint
+      - name: poor_quality_reports
+        data_type: bigint
+      - name: low_rating_reviews
+        data_type: bigint
+      - name: show_breakage_warning
+        data_type: boolean
+      - name: warning_text
+        data_type: varchar
+      - name: check_size_and_description
+        data_type: boolean
+      - name: check_quality
+        data_type: boolean
 
   - name: mart_daily_revenue
     description: "Grain: one row per day per store. Revenue in Mauritian rupees, from fct_orders."
+    config:
+      contract:
+        enforced: true
     columns:
       - name: date_key
+        data_type: integer
         data_tests:
           - not_null
       - name: store_key
+        data_type: bigint
         data_tests:
           - not_null
+
+      - name: store_name
+        data_type: varchar
+
+      - name: sales_lines
+        data_type: bigint
+
+      - name: units_sold
+        data_type: hugeint
+
+      - name: revenue_mur
+        data_type: decimal(38,2)

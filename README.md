@@ -256,6 +256,11 @@ erDiagram
     DIM_PRODUCT ||--o{ FCT_ORDERS : "product_key"
     DIM_STORE ||--o{ FCT_ORDERS : "store_key"
     DIM_CUSTOMER ||--o{ FCT_ORDERS : "customer_key"
+    DIM_DATE ||--o{ FCT_ORDER_EVENTS : "date_key"
+    DIM_STORE ||--o{ FCT_ORDER_EVENTS : "store_key"
+    DIM_STORE ||--o{ ORDER_STATUS_CURRENT : "store_key"
+    FCT_ORDERS ||--o{ MART_DAILY_REVENUE : "sum per day and store"
+    FCT_ORDER_EVENTS ||--o{ ORDER_STATUS_CURRENT : "latest event per order"
 
     FCT_ORDERS {
         BIGINT sale_id PK "degenerate dimension"
@@ -298,9 +303,39 @@ erDiagram
         TIMESTAMP valid_to
         BOOLEAN is_current
     }
+    FCT_ORDER_EVENTS {
+        VARCHAR event_id PK
+        BIGINT order_id
+        BIGINT customer_id
+        INT store_key FK
+        INT date_key FK
+        VARCHAR stage
+        TIMESTAMPTZ event_time
+    }
+    ORDER_STATUS_CURRENT {
+        BIGINT order_id PK
+        BIGINT store_key FK
+        VARCHAR current_status
+        TIMESTAMPTZ status_since
+        BOOLEAN is_stuck
+    }
+    MART_DAILY_REVENUE {
+        INT date_key
+        BIGINT store_key
+        BIGINT sales_lines
+        HUGEINT units_sold
+        DECIMAL revenue_mur
+    }
+    PRODUCT_QUALITY_FLAGS {
+        BIGINT product_id PK "catalogue product"
+        BIGINT breakage_reports
+        BIGINT not_as_described_reports
+        BOOLEAN show_breakage_warning
+    }
 ```
 
 - **Grain of `fct_orders`:** one row per product line in a sale.
+- **v2 gold marts:** `fct_order_events` (one row per order event), `order_status_current` (one row per order), `mart_daily_revenue` (one row per day and store) and `product_quality_flags` (one row per catalogue product, from the DummyJSON reviews, so it has no link to `dim_product`).
 - **Keys:** products, stores and dates use their own IDs as keys. Customers use a surrogate key (one per version), because a customer can have several versions.
 - **Incremental:** `fct_orders` only adds sales with a `sale_id` higher than the last one loaded, so a daily run doesn't rebuild 200,000+ rows.
 - **Macro:** `date_key()` builds the date key the same way in `dim_date` and `fct_orders`.
@@ -446,6 +481,25 @@ Four business-ready tables on top of the star schema:
 - `mart_daily_revenue`: revenue per day per store. A test checks that its total equals `fct_orders`.
 
 **Limits of the sample data:** the synthetic orders never moved, so every undelivered order shows as stuck. The DummyJSON reviews have no breakage comments and no dates, so no breakage warning fires, and the 30-day window can't be applied yet.
+
+### Contracts and the size data contract (v2)
+
+- **Model contracts:** every gold mart (`fct_order_events`, `order_status_current`, `product_quality_flags`, `mart_daily_revenue`) has `contract: enforced: true`, so dbt checks the column names and types before building. If someone renames a column or changes its type, the build fails before a dashboard breaks.
+- **Size data contract:** `stg_dummyjson__products` now has `width_cm`, `height_cm` and `depth_cm`, with `not_null` tests and `assert_every_product_has_a_size` (no size of 0 or below). A product without a real size fails the build, so buyers can always check it fits.
+- `fct_order_events` uses `on_schema_change: append_new_columns`, because dbt Fusion compares type spellings (`BIGINT` vs `bigint`) and would otherwise stop every incremental run; the contract still checks the types.
+- `dbt docs generate` then `dbt docs serve` (with `uv run --env-file ../.env`) shows every model, its columns and the lineage graph.
+
+### Live order tracker (v2)
+
+`python/track_orders_live.py` (`make track`) is a second reader on the `order-events` topic, with its own consumer group (`order-tracker`), so it never moves the bronze writer's position. It keeps `order_tracker` in Postgres: one row per order with its latest stage, which the shop app can read straight away, within seconds of a move instead of the next day.
+
+- **Watermark:** the consumer group's committed offset. It is committed only after Postgres has saved the batch, so a crash means the batch is read again, never lost.
+- **Idempotency:** an upsert on `order_id` that only updates when the new event is newer (`WHERE order_tracker.stage_since < EXCLUDED.stage_since`), so replayed or late events change nothing.
+- **Stuck orders:** once a minute, orders not delivered and at one stage longer than `--stuck-hours` (default 24) go into `stuck_order_alerts`. Its key is (order_id, stage), so each order is alerted once per stage, not every minute.
+- **Broken messages** are skipped, so one bad event can't crash the tracker again on every restart.
+- Tables: `sql/04_setup_order_tracker.sql`. Tests: `tests/test_track_orders_live.py`.
+
+I chose a Python consumer instead of Spark Structured Streaming because it is light on a laptop already running Redpanda and Docker, and Spark was already shown in IslandRide.
 
 ## Zero-ETL: live inventory with DuckDB federation
 
