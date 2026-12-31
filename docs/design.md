@@ -69,7 +69,7 @@ flowchart LR
 
     subgraph Ingestion
         DLT["dlt<br/>ELT, incremental"]
-        SPARK["Spark ETL<br/>masks PII before landing"]
+        ETL["Customers ETL (DuckDB)<br/>masks PII before landing"]
         RP["Redpanda topic<br/>order-events"]
         SS["Spark Structured Streaming<br/>order status + stuck orders"]
     end
@@ -92,10 +92,10 @@ flowchart LR
 
     API --> DLT
     PG -- sales, products --> DLT
-    PG -- customers --> SPARK
+    PG -- customers --> ETL
     EV --> RP --> SS
     DLT --> LAKE
-    SPARK --> LAKE
+    ETL --> LAKE
     SS --> LAKE
     LAKE --> DW --> DBT
     DBT --> DASH
@@ -106,7 +106,7 @@ flowchart LR
     PG -. "Zero-ETL: live stock, no copy" .-> DASH
 ```
 
-Airflow 3 schedules the daily jobs (Soda checks, dlt, Spark ETL, dbt build and test, publish to analysts, embeddings). The stream runs continuously. Terraform creates the lake storage, Docker Compose runs every service, and GitHub Actions tests every pull request.
+Airflow 3 schedules the daily jobs (Soda checks, dlt, the customers ETL, dbt build and test, publish to analysts, embeddings). The stream runs continuously. Terraform creates the lake storage, Docker Compose runs every service, and GitHub Actions tests every pull request.
 
 How to read it: left to right is the journey from sources to the people who use the data. Solid arrows copy data; the dotted arrow is Zero-ETL, where the dashboard reads Postgres live with nothing copied. Staff alerts come from two places: daily problems (breakage flags, failed tests) from dbt, and orders stuck right now from the stream, because they can't wait until tomorrow.
 
@@ -141,8 +141,8 @@ Each source uses the design that fits it best (privacy, cost, freshness, flexibi
 | Data | Design | Why |
 |---|---|---|
 | Sales, products, supplier products and reviews | ELT with dlt, then dbt | No sensitive fields, and keeping the raw data means models can be rebuilt or changed any time. |
-| Customers | ETL with Spark: hash emails and drop names and phones before landing | Raw emails must never reach the warehouse. v1 hashed them in dbt staging, so the raw layer still held them; v2 closes that gap. |
-| Order events | Streaming: Redpanda, then Spark Structured Streaming | Events arrive one by one, and buyers and staff need minutes, not tomorrow. A stuck order found the next day is too late. |
+| Customers | ETL with DuckDB: hash emails and drop names, phones and addresses before landing | Raw emails must never reach the warehouse. v1 hashed them in dbt staging, so the raw layer still held them; v2 closes that gap. DuckDB uses the same sha256 as dbt, so v1 and v2 hashes match. |
+| Order events | Streaming: the outbox pattern into Redpanda, a bronze sink, then Spark Structured Streaming for stuck orders | Events arrive one by one, and buyers and staff need minutes, not tomorrow. A stuck order found the next day is too late. |
 | Live stock | Zero-ETL: DuckDB attaches Postgres and reads it live | Stock changes every minute; a daily copy would be stale, and reading in place means nothing to build or maintain. |
 | Product flags | dbt mart on reviews, plus semantic search for complaints worded differently ("cracked", "smashed in the box") | Reviews arrive daily with the API, so daily flags are enough. |
 
@@ -178,7 +178,7 @@ Quality checks:
 |---|---|
 | The laptop runs out of memory (Spark, Airflow and Redpanda together) | Run the stream only when needed; small Spark shuffle partitions; start services with the Makefile |
 | Order events are generated, not real | Realistic stages and timings, documented as synthetic |
-| A personal-data leak | Spark masks before landing, plus the daily PII test and the analysts' database |
+| A personal-data leak | The customers ETL masks before landing, plus the daily PII test and the analysts' database |
 | Unfair breakage warnings | More than 5 reports in 30 days, factual wording, staff alerted, resolved flag |
 | The plan slips (it slipped twice already) | Out-of-scope list; one feature per day; refunds only if time allows |
 
@@ -187,10 +187,22 @@ Quality checks:
 |---|---|
 | 37 | Setup and Terraform (lake storage) |
 | 38 | ELT updates and the order-events stream |
-| 39 | Spark ETL for customers (PII masked before landing) and Zero-ETL live stock |
+| 39 | Customers ETL (PII masked before landing), order events bronze to silver, and Zero-ETL live stock |
 | 40-41 | dbt: new staging, dimensions, facts and marts (order events, product flags) |
 | 42 | Tests, data contracts, docs and the live order tracker |
 | 43 | Orchestration and reliability (Airflow, alerts, backfills) |
 | 44 | Quality checks and the dashboard (flags, orders, live stock) |
 | 45 | AI search in the pipeline and CI/CD |
 | 46-48 | Documentation, demo video, CV and interview prep |
+
+## Decision log
+
+Changes made while building, with the reason, so the doc stays true:
+
+| Date | Change | Why |
+|---|---|---|
+| 27 Dec | Order events replace the clickstream | They answer real customer worries (where is my order, stuck orders); clicks didn't |
+| 29 Dec | Terraform owns only the new local pieces (network, Azurite, Redpanda); Docker Compose keeps Postgres and pgAdmin | One owner per container, so the two tools never fight, and nothing that worked broke |
+| 29 Dec | Order events go through an outbox table in Postgres before Redpanda | A crash between saving an order and sending its event would lose the event; with the outbox, an event can be sent twice but never lost |
+| 30 Dec | Customers ETL uses DuckDB instead of Spark | Spark was already shown in IslandRide on 5.3 million rows; for 500 customers DuckDB is the right size, and it shares dbt's exact sha256, so hashes match by construction |
+| 31 Dec | Order events bronze to silver use DuckDB, not Spark | DuckDB reads the lake directly and removes duplicates in one query; Spark is for data that outgrows one machine |

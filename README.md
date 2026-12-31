@@ -405,6 +405,24 @@ Run it: `make move`, `make relay`, `make consume`.
 
 Two lessons from building it: a currency bug where both currencies shared one moving watermark (fixed by using the watermark from the start of the run, then backfilled with `--refresh`), and Redpanda advertising `localhost`, which on Windows resolved to IPv6 and failed (fixed by advertising `127.0.0.1`).
 
+### Pipelines 2 and 3 (v2): customers ETL, order events in silver, live stock
+
+**Pipeline 2, ETL (customers).** `python/etl_customers_silver.py` reads customers from the live Postgres (DuckDB attaches it read-only), hashes the email with `sha256(salt + lower(trim(email)))`, drops first name, last name, phone and address, trims the text columns, keeps the newest row per customer, and only then writes `silver/islandmart/customers/customers.parquet`. A gate stops everything if any output column is personal data. Raw personal data never lands in the lake, which closes v1's gap (v1 hashed emails in dbt, after the raw table had already landed).
+
+I used DuckDB instead of Spark here: I had already shown Spark in IslandRide on 5.3 million rows, and for 500 customers DuckDB is the right size. It also runs the same `sha256` as my dbt macro, so the same customer gets the same hash in v1 and v2. `python/check_silver_customers.py` proves it: 500 customers, 500 identical hashes.
+
+**Order events, bronze to silver.** `python/silver_order_events.py` reads the events straight from bronze, keeps one row per `event_id` (the relay and the consumer can deliver an event twice, never zero times), fixes the types, drops unknown stages, and writes one file per day (in UTC) to `silver/islandmart/order_events/`.
+
+**Pipeline 3, Zero-ETL (stock per store).** `python/zero_etl_stock.py` answers "which products will run out soon, in which store?" by joining the live `inventory` table in Postgres with the sales history in the lake, inside DuckDB, with nothing copied. It lists the products with less than 7 days of stock at the last 30 days' selling speed. Known issue: product 41 is used by two products in the source, so its selling speed looks doubled; Soda already fails on this every morning, and the fix belongs in the shop's data.
+
+Run them: `make etl-customers`, `make silver-events`, `make stock`.
+
+**Lessons from building it:**
+- A space after `PII_SALT=` in `.env` gave dbt and Python two different salts, so every hash differed. Python's dotenv strips spaces; the value dbt received didn't. Fixed by cleaning `.env`, then re-hashing the stored snapshot rows from the raw emails (`python/rehash_customer_history.py`), keeping every history row instead of rebuilding.
+- dbt doesn't read `.env` by itself, so the Makefile now runs `uv run --env-file ../.env dbt ...`. uv's stricter parser then failed on a Windows path with backslashes, so paths in `.env` use forward slashes.
+- Incremental models never revisit old rows: after the customer history changed, 199 old sales still pointed to a deleted version. `dbt build --select fct_orders+ --full-refresh` rebuilt them.
+- Turning a timestamp into a date depends on the time zone (23:59 UTC is already the next day in Mauritius), so silver's daily files are always cut in UTC.
+
 ## Zero-ETL: live inventory with DuckDB federation
 
 `python/zero_etl_inventory.py` attaches the live IslandMart Postgres to DuckDB (read-only) and joins it with the lake's `fct_orders.parquet` in one query, with no copy pipeline. It answers: "For our best-selling products, how much stock do we have right now?"

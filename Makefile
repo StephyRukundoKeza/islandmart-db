@@ -1,5 +1,5 @@
     # IslandMart pipeline shortcuts. Run from the project root, e.g. `make all`.
-.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup embed search lake-up lake-down move relay consume
+.PHONY: help up down load dbt test docs dashboard airflow-build airflow-up airflow-down all setup embed search lake-up lake-down move relay consume etl-customers silver-events stock
 
 help:
 	@echo "make up             start the IslandMart Postgres database"
@@ -20,6 +20,9 @@ help:
 	@echo "make move           move 20 orders one stage forward (writes their events to the outbox)"
 	@echo "make relay          send waiting order events from the outbox to Redpanda"
 	@echo "make consume        write new order events from Redpanda into bronze"
+	@echo "make etl-customers  mask customer PII and write clean customers to silver (ETL)"
+	@echo "make silver-events  order events bronze -> silver (duplicates removed)"
+	@echo "make stock          Zero-ETL: products about to run out, live stock + lake sales"
 
 up:
 	docker compose up -d
@@ -32,10 +35,10 @@ load:
 	uv run python/dlt_islandmart_postgres.py
 
 dbt:
-	cd islandmart_dbt && dbt build
+	cd islandmart_dbt && uv run --env-file ../.env dbt build
 
 test:
-	cd islandmart_dbt && dbt test
+	cd islandmart_dbt && uv run --env-file ../.env dbt test
 
 docs:
 	cd islandmart_dbt && dbt docs generate && dbt docs serve
@@ -79,3 +82,12 @@ relay:
 
 consume:
 	uv run python python/consume_order_events.py
+
+etl-customers:
+	uv run python python/etl_customers_silver.py
+
+silver-events:
+	uv run python python/silver_order_events.py
+
+stock:
+	uv run python python/zero_etl_stock.py
